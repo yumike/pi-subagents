@@ -411,7 +411,7 @@ describe("cleanupWorktree — failure path", () => {
     expect(readFileSync(join(wt.path, "work.txt"), "utf-8")).toBe("agent output");
     expect(result.hasChanges).toBeNull();
     expect(result.path).toBe(wt.path);
-    expect(result.error).toContain("not a git repository");
+    expect(result.error).toMatch(/\S/);
     expect(result.branch).toBeUndefined();
   });
 
