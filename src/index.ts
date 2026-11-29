@@ -1236,8 +1236,8 @@ export default function (pi: ExtensionAPI) {
   }
 
   // ---- Disable default agents configuration ----
-  // When enabled, the three hardcoded default agents (general-purpose, Explore,
-  // Plan) are not registered. User-defined agents from project/global custom
+  // When enabled, the built-in agents (general-purpose and Explore) are not
+  // registered. User-defined agents from project/global custom
   // agent dirs are completely unaffected — only DEFAULT_AGENTS are suppressed.
   // Defaults to false; opt-in via global subagents.json.
   // State lives in agent-types.ts (isDefaultsDisabled) because registerAgents

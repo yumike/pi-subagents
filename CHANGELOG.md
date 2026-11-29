@@ -12,6 +12,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **BREAKING: Operational settings are global and read-only.** The `/agents` Settings UI and `subagents:settings_changed` event are removed; project `.pi/subagents.json` files are ignored without deletion or migration. Manually move wanted preferences into `<getAgentDir()>/subagents.json` (default `~/.pi/agent/subagents.json`); the viewer's `m` toggle now changes only in-memory state until reload or restart.
 - **BREAKING: The Agent tool uses only the compact description.** `toolDescriptionMode` and custom description file lookup are removed; legacy setting values and global/project `agent-tool-description.md` files are ignored, not deleted. You may remove them manually; compact users need no mandatory migration.
 
+### Removed
+- **BREAKING: The built-in `Plan` agent is removed.** Plan in the main session or use `general-purpose` with a planning brief. Update workflow references to the old built-in; custom agents named `Plan` still work.
+
 ### Fixed
 - **Consumed background-agent results no longer queue redundant parent turns while the parent is busy.** Individual and grouped completions keep their 200 ms hold, then remain cancellable until a normal settlement boundary rechecks consumption and run identity. Unread results still wake the parent; Escape and exhausted provider errors retain already-held notifications for the next activity instead of immediately restarting it. Notification content and workflow-run delivery are unchanged.
 - **Failed worktree preservation now retains the checkout for recovery.** Status, staging, preservation-commit, or branch-creation failures return its path and an explicit error instead of removing it.
