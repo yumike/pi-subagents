@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Removed
 - **BREAKING: The built-in `Plan` agent is removed.** Plan in the main session or use `general-purpose` with a planning brief. Update workflow references to the old built-in; custom agents named `Plan` still work.
+- **BREAKING: The built-in `Explore` agent is removed.** Search directly or delegate to `general-purpose` with a search brief. Update references to the old built-in; custom agents named `Explore` still work.
 
 ### Fixed
 - **CI compatibility with current Git and Pi.** The worktree recovery test no longer depends on Git's exact diagnostic wording, and the conversation viewer accepts read-only rendered lines.

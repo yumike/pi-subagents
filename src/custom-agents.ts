@@ -17,8 +17,7 @@ import type { AgentConfig, IsolationMode, MemoryScope, ThinkingLevel } from "./t
  * letters and hyphens", but that is guidance — the only stated load failure is
  * the colon, so `name: Code Reviewer` must work here too. (The stricter
  * letters/digits/underscore/hyphen regex in Claude Code applies to the Agent
- * tool's spawn-time `name` parameter, which is a different field.) Mixed case
- * has to be allowed so a file can override the built-in `Explore` type.
+ * tool's spawn-time `name` parameter, which is a different field.)
  */
 const RESERVED_IN_TYPE = ":";
 
@@ -32,7 +31,7 @@ const RESERVED_IN_TYPE = ":";
  * Project-level agents override global ones with the same name. On a name clash
  * between the two project locations, .pi/agents wins — .pi stays the project
  * authority; .agents/agents is an additional read location.
- * Any name is allowed — names matching defaults (e.g. "Explore") override them.
+ * A custom agent named "general-purpose" overrides the built-in profile.
  *
  * An agent's type comes from its frontmatter `name:`, falling back to the
  * filename — Claude Code's rule, where "the filename doesn't have to match".

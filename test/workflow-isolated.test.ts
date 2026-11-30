@@ -3,7 +3,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AgentManager } from "../src/agent-manager.js";
 import { runAgent } from "../src/agent-runner.js";
 import { registerAgents } from "../src/agent-types.js";
-import { DEFAULT_AGENTS } from "../src/default-agents.js";
 import { createWorkflowHost } from "../src/workflow/host.js";
 import type { WorkflowSpawnRequest } from "../src/workflow/runtime.js";
 import { ctx, makePi } from "./helpers/boot-extension.js";
@@ -50,8 +49,12 @@ describe("workflow agent-file isolated precedence", () => {
 
   it.each([true, false, undefined])("forwards isolated=%s without defaulting an unset field", async (isolated) => {
     registerAgents(new Map([["specialist", {
-      ...DEFAULT_AGENTS.get("Explore")!,
       name: "specialist",
+      description: "A workflow specialist",
+      extensions: false,
+      skills: false,
+      systemPrompt: "Inspect the files.",
+      promptMode: "replace",
       ...(isolated !== undefined ? { isolated } : {}),
     }]]));
     const { pi } = makePi();
@@ -61,6 +64,8 @@ describe("workflow agent-file isolated precedence", () => {
 
     expect(result.ok).toBe(true);
     expect(runAgent).toHaveBeenCalledOnce();
-    expect(vi.mocked(runAgent).mock.calls[0]![3]?.isolated).toBe(isolated);
+    const [, type, , options] = vi.mocked(runAgent).mock.calls[0]!;
+    expect(type).toBe("specialist");
+    expect(options.isolated).toBe(isolated);
   });
 });

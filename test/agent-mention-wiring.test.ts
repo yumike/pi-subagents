@@ -90,7 +90,10 @@ function finishedRun(session: any) {
 
 /** Boot the real extension. `outputTranscript: false` keeps the run off disk. */
 function boot(settings: Record<string, unknown> = {}) {
-  hermetic = hermeticDir({ settings: { outputTranscript: false, ...settings } });
+  hermetic = hermeticDir({
+    settings: { outputTranscript: false, ...settings },
+    agentFiles: { Explore: "---\ndescription: Search the codebase\ntools: read, grep\n---\nFind relevant code." },
+  });
   const b = makePi();
   subagentsExtension(b.pi);
   booted = b.lifecycle;
@@ -115,6 +118,7 @@ async function spawnBackground(tools: Map<string, any>, subagent_type = "Explore
     undefined,
     ctx(),
   );
+  expect(r.details?.subagentType).toBe(subagent_type);
   return /Agent ID: (\S+)/.exec(textOf(r))![1];
 }
 
@@ -327,7 +331,9 @@ describe("stacking the suggestion provider on pi's", () => {
     const provider = factory({ getSuggestions: vi.fn().mockResolvedValue(null), applyCompletion: vi.fn() });
     const result = await provider.getSuggestions(["@ex"], 0, 3, { signal: new AbortController().signal });
 
-    expect(result.items.map((i: any) => i.value)).toEqual(["@explore"]);
+    expect(result.items).toEqual([
+      expect.objectContaining({ value: "@explore", description: expect.stringContaining("send message") }),
+    ]);
 
   });
 });
@@ -397,8 +403,13 @@ describe("resolving which agent a handle means", () => {
     expect(await send(lifecycle, "@explore reach into a child")).toEqual({ action: "handled" });
     expect(child.steer).not.toHaveBeenCalled();
     expect(runAgent).toHaveBeenCalledWith(
-      expect.anything(), "Explore", "reach into a child", expect.anything(),
+      expect.anything(), "Explore", "reach into a child", expect.objectContaining({ agentId: expect.any(String) }),
     );
+    const replacementId = vi.mocked(runAgent).mock.lastCall?.[3].agentId;
+    expect(replacementId).not.toBe(id);
+    const replacement = managerRegistry().getRecord(replacementId);
+    expect(replacement).toMatchObject({ type: "Explore" });
+    expect(replacement.parentAgentId).toBeUndefined();
   });
 
   it("starts a fresh agent once the old record has been evicted", async () => {
@@ -1111,14 +1122,14 @@ describe("resuming an evicted agent by name", () => {
 
     const manager = (globalThis as any)[Symbol.for("pi-subagents:manager")];
     const resumedId = (vi.mocked(runAgent).mock.calls[0][3] as any).agentId;
-    expect(manager.getRecord(resumedId)).toMatchObject({ handle: "explore", alias: "auth-audit" });
+    expect(manager.getRecord(resumedId)).toMatchObject({ type: "Explore", handle: "explore", alias: "auth-audit" });
   });
 
   it("refuses to reopen a conversation under a substitute agent", async () => {
     // resolveSpawnType falls back to general-purpose for a type it cannot
     // resolve (#183) — and "cannot resolve" includes merely disabled, which
     // `/agents → Disable` does at any time. Inheriting that here would reopen
-    // an Explore transcript under general-purpose's prompt and tools while
+    // a scout transcript under general-purpose's prompt and tools while
     // announcing "Resuming @scout", then re-tombstone under the substitute so
     // the handle never finds its way back.
     hermetic = hermeticDir({

@@ -328,7 +328,7 @@ describe("subagent usage and disposal events", () => {
   }, 15_000);
 
   it.each([false, true])("emits only fresh usage on resume (background=%s), preserving identity and pool accounting", async background => {
-    const b = boot({ reportUsage: true });
+    const b = boot({ reportUsage: true }, { scout: "---\ndescription: Search the codebase\n---\nFind relevant code." });
     const session = childSession({ model: MODEL, thinkingLevel: "low" });
     vi.mocked(runner.runAgent).mockImplementation(async (_ctx, _type, _prompt, options) => {
       await Promise.resolve();
@@ -350,7 +350,7 @@ describe("subagent usage and disposal events", () => {
       await finish.promise;
       return { text: "resumed", aborted: false, steered: false };
     });
-    const resumed = b.spawn({ resume: id, subagent_type: "Explore", description: "ignored", run_in_background: background }, "tc-resume");
+    const resumed = b.spawn({ resume: id, subagent_type: "scout", description: "ignored", run_in_background: background }, "tc-resume");
     const options = await ready.promise;
     if (background) expect((await resumed).usage).toBeUndefined();
     expect(vi.mocked(runner.resumeAgent).mock.calls[0][0]).toBe(session);

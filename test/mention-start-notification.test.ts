@@ -69,7 +69,7 @@ describe("an agent started by a mention", () => {
       failure: undefined,
     } as any);
 
-    await send(lifecycle, "@Explore find the planted bugs in src/");
+    await send(lifecycle, "@general-purpose find the planted bugs in src/");
     await new Promise(r => setTimeout(r, 500));
 
     expect(pi.sendMessage).toHaveBeenCalledWith(
@@ -94,7 +94,7 @@ describe("an agent started by a mention", () => {
       failure: undefined,
     } as any);
 
-    await send(lifecycle, "@Explore whats your favorite color");
+    await send(lifecycle, "@general-purpose whats your favorite color");
     await new Promise(r => setTimeout(r, 500));
 
     expect(pi.sendMessage).toHaveBeenCalledWith(
