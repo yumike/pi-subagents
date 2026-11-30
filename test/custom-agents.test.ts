@@ -502,22 +502,14 @@ Real.`);
     expect(result.has("real")).toBe(true);
   });
 
-  it("allows agents with names matching defaults (overrides them)", () => {
-    writeAgent("Explore", `---
-description: Custom Explore
----
-
-Custom explore agent.`);
-    writeAgent("custom", `---
-description: Custom Agent
+  it.each(["general-purpose", "Explore"])("loads a user definition for %s", (name) => {
+    writeAgent(name, `---
+description: Custom ${name}
 ---
 
 Should be loaded.`);
 
-    const result = loadCustomAgents(tmpDir);
-    expect(result.has("Explore")).toBe(true);
-    expect(result.get("Explore")!.description).toBe("Custom Explore");
-    expect(result.has("custom")).toBe(true);
+    expect(loadCustomAgents(tmpDir).get(name)?.description).toBe(`Custom ${name}`);
   });
 
   it("handles empty body with frontmatter", () => {

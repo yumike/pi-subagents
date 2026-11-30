@@ -122,15 +122,15 @@ afterEach(() => {
 });
 
 describe("Agent tool result — effective model", () => {
-  it("lets Explore inherit a non-Anthropic parent even when Haiku is available", async () => {
+  it("inherits a non-Anthropic parent even when Haiku is available", async () => {
     const context = ctx();
     context.model = MODELS[2];
     const tool = agentTool();
     vi.mocked(runAgent).mockImplementation(() => new Promise(() => {}) as never);
 
     const result = await tool.execute(
-      "tc-explore",
-      { prompt: "find files", description: "explore", subagent_type: "Explore", run_in_background: true },
+      "tc-inherit",
+      { prompt: "find files", description: "find files", subagent_type: "general-purpose", run_in_background: true },
       undefined,
       undefined,
       context,

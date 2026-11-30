@@ -90,10 +90,18 @@ describe("compact Agent description", () => {
     expect(desc).toContain("Launch an autonomous agent");
     expect(desc).not.toContain("## Usage notes");
     expect(desc).not.toContain("## Writing the prompt");
-    // Type list keeps every agent but only the first sentence of each description.
     expect(desc).toContain("- general-purpose:");
-    expect(desc).toContain("- Explore: Fast read-only search agent for locating code. (Tools:");
-    expect(desc).not.toContain("very thorough");
+  });
+
+  it("does not advertise Explore in default model-facing guidance", () => {
+    const tools = setup();
+    for (const name of ["Agent", "SubagentWorkflow"]) {
+      expect(tools.get(name).description).not.toContain("- Explore:");
+    }
+    expect(tools.get("Agent").promptGuidelines.join("\n")).not.toContain("e.g. Explore");
+    for (const name of ["get_subagent_result", "steer_subagent"]) {
+      expect(tools.get(name).parameters.properties.agent_id.description).not.toContain("`explore");
+    }
   });
 
   it.each(["full", "compact", "custom", "tiny", true, null])(
@@ -142,7 +150,7 @@ describe("compact Agent description", () => {
     }
   });
 
-  it("keeps workflow descriptions full, model-labelled, and dollar-pattern literal", () => {
+  it("keeps custom descriptions compact for Agent and full and literal for workflows", () => {
     const tools = setup(undefined, () => {
       mkdirSync(join(tmpDir, ".pi", "agents"), { recursive: true });
       writeFileSync(join(tmpDir, ".pi", "agents", "Explore.md"),
@@ -150,6 +158,10 @@ describe("compact Agent description", () => {
       writeFileSync(join(tmpDir, ".pi", "agents", "literal.md"),
         "---\ndescription: Literal $& costs. Later $` and $' and $$ and {{agentDir}} stay literal.\ntools: none\nextensions: false\n---\nRead.\n");
     });
+    const agent: string = tools.get("Agent").description;
+    expect(agent).toContain("- Explore: Custom scout!");
+    expect(agent).not.toContain("More detail must survive in workflows.");
+
     const workflow: string = tools.get("SubagentWorkflow").description;
     expect(workflow).toContain("- Explore: Custom scout! More detail must survive in workflows. (scout) (Tools: read, grep)");
     expect(workflow).toContain("- literal: Literal $& costs. Later $` and $' and $$ and {{agentDir}} stay literal. (Tools: none)");
