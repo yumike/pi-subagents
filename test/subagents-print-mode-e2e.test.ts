@@ -161,7 +161,7 @@ describe.skipIf(LIVE)("subagents print-mode e2e (scripted faux, real pi-mono)", 
     expect(run.modelCalls).toBeGreaterThanOrEqual(3);
   });
 
-  it("spawns a FRONTMATTER-defined (.pi/agents/*.md) agent and its prompt reaches the child", async () => {
+  it("spawns a user-defined Explore (.pi/agents/*.md) and its prompt reaches the child", async () => {
     // A project agent whose body is a distinctive system prompt. Proving the
     // child SAW it proves the full chain: the extension discovers the .md from
     // process.cwd(), parses its frontmatter, and runAgent's buildAgentPrompt
@@ -171,16 +171,16 @@ describe.skipIf(LIVE)("subagents print-mode e2e (scripted faux, real pi-mono)", 
     tmpDirs.push(cwd);
     mkdirSync(join(cwd, ".pi", "agents"), { recursive: true });
     writeFileSync(
-      join(cwd, ".pi", "agents", "echo-spy.md"),
+      join(cwd, ".pi", "agents", "Explore.md"),
       `---\ndescription: "Echoes a marker proving its frontmatter prompt reached the child."\n---\n${MARKER}\n`,
     );
 
     run = await runPrintMode({
-      prompt: "Delegate to the echo-spy agent.",
-      cwd, // runner chdir's here so the extension discovers echo-spy.md
+      prompt: "Delegate to the Explore agent.",
+      cwd, // runner chdir's here so the extension discovers Explore.md
       respond: routeBySession({
         parentInitial: agentCall({
-          subagent_type: "echo-spy",
+          subagent_type: "explore",
           description: "echo",
           prompt: "Report what you were told.",
           run_in_background: false,
@@ -196,7 +196,6 @@ describe.skipIf(LIVE)("subagents print-mode e2e (scripted faux, real pi-mono)", 
     expect(toolResults.length).toBe(1);
     expect(toolResults[0]).toContain(MARKER);
     expect(toolResults[0]).not.toContain("MISSING");
-    // The custom type resolved — it did NOT silently fall back to general-purpose.
     expect(toolResults[0]).not.toMatch(/Unknown agent type/i);
   });
 
@@ -288,7 +287,7 @@ describe.skipIf(LIVE)("subagents print-mode e2e (scripted faux, real pi-mono)", 
 //
 // These are SMOKE tests, not strict assertions: a live model decides whether and
 // how to call the tool, so we cover the subset it can be reliably steered into
-// (foreground spawn, background spawn + get_subagent_result, an Explore spawn)
+// (foreground spawn, background spawn + get_subagent_result, a custom agent spawn)
 // and assert robust invariants (a real spawn happened and produced output).
 // Per-feature determinism lives in the faux suite above, which scripts exact calls.
 const LIVE_TIMEOUT = 150_000;
@@ -306,9 +305,25 @@ const SELF_SMOKE_VITEST_TIMEOUT = SELF_SMOKE_TIMEOUT + VITEST_SLACK;
 
 describe.runIf(LIVE)("subagents print-mode e2e (live LLM, opt-in)", () => {
   let run: PrintModeRun | undefined;
+  let exploreCwd: string | undefined;
+
+  function withExploreAgent(): string {
+    exploreCwd = mkdtempSync(join(tmpdir(), "subagents-live-explore-"));
+    const agentsDir = join(exploreCwd, ".pi", "agents");
+    mkdirSync(agentsDir, { recursive: true });
+    writeFileSync(join(agentsDir, "Explore.md"),
+      "---\ndescription: Summarize a directory\ntools: ls\n---\nSummarize the directory in one line and include the exact marker SCOUT_OK.\n");
+    return exploreCwd;
+  }
+
   afterEach(async () => {
-    await run?.dispose();
-    run = undefined;
+    try {
+      await run?.dispose();
+    } finally {
+      run = undefined;
+      if (exploreCwd !== undefined) rmSync(exploreCwd, { recursive: true, force: true });
+      exploreCwd = undefined;
+    }
   });
 
   it(
@@ -352,19 +367,18 @@ describe.runIf(LIVE)("subagents print-mode e2e (live LLM, opt-in)", () => {
   );
 
   it(
-    "Explore subagent_type — model dispatches a non-default agent type",
+    "custom Explore subagent_type — model dispatches a non-default agent type",
     async () => {
       run = await runPrintMode({
+        cwd: withExploreAgent(),
         prompt:
-          "Use the Agent tool with subagent_type 'Explore' to look at the current working " +
+          "Use the Agent tool with subagent_type 'Explore' (run_in_background: false) to look at the current working " +
           "directory and report a one-line summary of what's there.",
         timeoutMs: LIVE_TIMEOUT,
       });
       const calls = agentToolCalls(run.parentSession);
-      // The non-default type was actually selected (case-insensitive per README).
-      expect(
-        calls.some((c) => String(c.subagent_type ?? "").toLowerCase() === "explore"),
-      ).toBe(true);
+      expect(calls.some((c) => String(c.subagent_type ?? "").toLowerCase() === "explore")).toBe(true);
+      expect(agentToolResults(run.parentSession).join("\n")).toMatch(/SCOUT_OK/);
       expect(run.responseText.length).toBeGreaterThan(0);
     },
     LIVE_VITEST_TIMEOUT,
@@ -377,6 +391,7 @@ describe.runIf(LIVE)("subagents print-mode e2e (live LLM, opt-in)", () => {
       // Agent capabilities in a single session and self-reports. We then assert it
       // genuinely invoked each feature (not just that it claimed to in prose).
       run = await runPrintMode({
+        cwd: withExploreAgent(),
         prompt: [
           "You are smoke-testing your own Agent toolset. Do these steps IN ORDER, then print a",
           "final report with one PASS/FAIL line per step:",
@@ -385,8 +400,8 @@ describe.runIf(LIVE)("subagents print-mode e2e (live LLM, opt-in)", () => {
           "2) BACKGROUND: spawn a general-purpose subagent with run_in_background: true whose only",
           "   task is to reply with the exact token BG_OK. After it finishes, call get_subagent_result",
           "   to retrieve its output. Confirm you got BG_OK.",
-          "3) EXPLORE: spawn a subagent with subagent_type 'Explore' to summarize the current",
-          "   working directory in one line.",
+          "3) EXPLORE: spawn a subagent with subagent_type 'Explore' (run_in_background: false)",
+          "   to summarize the current working directory in one line.",
           "Finish with: 'SELF-SMOKE COMPLETE' followed by the PASS/FAIL lines.",
         ].join("\n"),
         timeoutMs: SELF_SMOKE_TIMEOUT,
@@ -402,8 +417,9 @@ describe.runIf(LIVE)("subagents print-mode e2e (live LLM, opt-in)", () => {
       expect(calls.some((c) => c.run_in_background === true)).toBe(true);
       // — the result-retrieval tool was called
       expect(tools).toContain("get_subagent_result");
-      // — the Explore type was dispatched
+      // — the custom Explore type actually ran (the marker comes from its agent file)
       expect(calls.some((c) => String(c.subagent_type ?? "").toLowerCase() === "explore")).toBe(true);
+      expect(agentToolResults(run.parentSession).join("\n")).toMatch(/SCOUT_OK/);
       // — and the real child outputs materialized in the conversation (the
       //   foreground tool result + the get_subagent_result result). We check the
       //   whole transcript, not the final message: the agent's closing report
