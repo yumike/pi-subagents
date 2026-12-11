@@ -24,7 +24,7 @@ vi.mock("../src/agent-runner.js", async () => {
 
 type ToolContext = Parameters<ToolDefinition["execute"]>[4];
 type ToolResult = Awaited<ReturnType<ToolDefinition["execute"]>>;
-type UsageEvent = Pick<AgentRecord, "id" | "type" | "description" | "parentAgentId" | "workflowId"> &
+type UsageEvent = Pick<AgentRecord, "id" | "type" | "description" | "parentAgentId"> &
   Pick<AgentInvocation, "thinking" | "requestedThinking"> & { model?: string; depth: number; usage: Usage };
 type ChildRunner = NonNullable<AgentSession["extensionRunner"]>;
 type SessionFixture = Pick<AgentSession, "dispose" | "messages"> &
@@ -284,48 +284,6 @@ describe("subagent usage and disposal events", () => {
     expect(b.events("subagents:completed")).toEqual([expect.objectContaining({ id: ids[0], usage: total })]);
     expect(b.pi.sendMessage).not.toHaveBeenCalled();
   });
-
-  it("reports a real workflow child's ownership and depth live, even though its lifecycle is hidden", async () => {
-    const b = boot({ reportUsage: true });
-    const ready = deferred<runner.RunOptions>();
-    const finish = gate();
-    vi.mocked(runner.runAgent).mockImplementation(async (_ctx, _type, _prompt, options) => {
-      await Promise.resolve();
-      const session = childSession({ model: MODEL, thinkingLevel: "low" });
-      options.onSessionCreated?.(session);
-      ready.resolve(options);
-      await finish.promise;
-      return { responseText: "workflow answer", session, aborted: false, steered: false };
-    });
-    const started = await b.call("SubagentWorkflow", {
-      script: 'export const meta = { name: "usage", description: "Usage attribution" };\n' +
-        'return await agent("go", { label: "workflow step", effort: "minimal" });',
-    });
-    const { taskId } = started.details as { taskId: string };
-    expect(taskId).toMatch(/^wf_/);
-    const options = await ready.promise;
-    options.onAssistantUsage?.(FRESH_DELTA);
-
-    expect(b.usageEvents()).toStrictEqual([{
-      id: options.agentId, type: "general-purpose", description: "workflow step", depth: 1, workflowId: taskId,
-      model: "anthropic/usage-test-model", thinking: "low", requestedThinking: "minimal", usage: FRESH_USAGE,
-    }]);
-    expect(b.events("subagents:started")).toEqual([]);
-    expect(b.events("subagents:completed")).toEqual([]);
-    expect(b.pi.sendMessage).not.toHaveBeenCalled();
-    expect((await b.call("get_subagent_result", { agent_id: "absent" }, "tc-drain")).usage).toStrictEqual(FRESH_USAGE);
-
-    finish.resolve();
-    await vi.waitFor(() => expect(b.pi.sendMessage).toHaveBeenCalledWith(
-      expect.objectContaining({
-        customType: "subagent-notification", details: expect.objectContaining({ id: taskId, status: "completed" }),
-      }),
-      { deliverAs: "followUp", triggerTurn: true },
-    ), { timeout: 10_000 });
-    expect(b.events("subagents:completed")).toEqual([]);
-    expect(b.usageEvents()).toHaveLength(1);
-    expect((await b.call("get_subagent_result", { agent_id: "absent" }, "tc-empty")).usage).toBeUndefined();
-  }, 15_000);
 
   it.each([false, true])("emits only fresh usage on resume (background=%s), preserving identity and pool accounting", async background => {
     const b = boot({ reportUsage: true });
