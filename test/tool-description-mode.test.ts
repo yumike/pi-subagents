@@ -95,10 +95,9 @@ describe("compact Agent description", () => {
 
   it("does not advertise Explore in default model-facing guidance", () => {
     const tools = setup();
-    for (const name of ["Agent", "SubagentWorkflow"]) {
-      expect(tools.get(name).description).not.toContain("- Explore:");
-    }
-    expect(tools.get("Agent").promptGuidelines.join("\n")).not.toContain("e.g. Explore");
+    const agent = tools.get("Agent");
+    expect(agent.description).not.toContain("- Explore:");
+    expect(agent.promptGuidelines.join("\n")).not.toContain("e.g. Explore");
     for (const name of ["get_subagent_result", "steer_subagent"]) {
       expect(tools.get(name).parameters.properties.agent_id.description).not.toContain("`explore");
     }
@@ -150,22 +149,15 @@ describe("compact Agent description", () => {
     }
   });
 
-  it("keeps custom descriptions compact for Agent and full and literal for workflows", () => {
+  it("keeps custom descriptions compact for Agent", () => {
     const tools = setup(undefined, () => {
       mkdirSync(join(tmpDir, ".pi", "agents"), { recursive: true });
       writeFileSync(join(tmpDir, ".pi", "agents", "Explore.md"),
-        "---\ndescription: Custom scout! More detail must survive in workflows.\ntools: read, grep\nmodel: provider/scout-20260101\n---\nScout.\n");
-      writeFileSync(join(tmpDir, ".pi", "agents", "literal.md"),
-        "---\ndescription: Literal $& costs. Later $` and $' and $$ and {{agentDir}} stay literal.\ntools: none\nextensions: false\n---\nRead.\n");
+        "---\ndescription: Custom scout! Searches across packages.\ntools: read, grep\nmodel: provider/scout-20260101\n---\nScout.\n");
     });
     const agent: string = tools.get("Agent").description;
     expect(agent).toContain("- Explore: Custom scout!");
-    expect(agent).not.toContain("More detail must survive in workflows.");
-
-    const workflow: string = tools.get("SubagentWorkflow").description;
-    expect(workflow).toContain("- Explore: Custom scout! More detail must survive in workflows. (scout) (Tools: read, grep)");
-    expect(workflow).toContain("- literal: Literal $& costs. Later $` and $' and $$ and {{agentDir}} stay literal. (Tools: none)");
-    expect(workflow).not.toContain("{{typeList}}");
+    expect(agent).not.toContain("Searches across packages.");
   });
 
   it("states every load-bearing contract in the description or the schema", () => {

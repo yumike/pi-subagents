@@ -1,6 +1,6 @@
 # @tintinweb/pi-subagents
 
-A [pi](https://pi.dev) extension that brings **Claude Code-style autonomous sub-agents and workflow orchestration** to pi. Spawn specialized agents that run in isolated sessions — each with its own tools, system prompt, model, and thinking level. Run them in the background (the default) or block on them, steer them mid-run, resume completed sessions, and define your own custom agent types. When the orchestration shouldn't be improvised, hand a deterministic JavaScript script to the `SubagentWorkflow` tool — `agent()`, `parallel()`, `pipeline()` — and scripts written for Claude Code's `Workflow` tool run here unchanged.
+A [pi](https://pi.dev) extension that brings **Claude Code-style autonomous sub-agents** to pi. Spawn specialized agents that run in isolated sessions — each with its own tools, system prompt, model, and thinking level. Run them in the background (the default) or block on them, steer them mid-run, resume completed sessions, and define your own custom agent types.
 
 https://github.com/user-attachments/assets/8685261b-9338-4fea-8dfe-1c590d5df543
 
@@ -11,12 +11,11 @@ https://github.com/user-attachments/assets/8685261b-9338-4fea-8dfe-1c590d5df543
 
 - **Claude Code look & feel** — same tool names, calling conventions, and UI patterns (`Agent`, `get_subagent_result`, `steer_subagent`) — feels native
 - **Parallel background agents** — spawn multiple agents that run concurrently with automatic queuing (configurable concurrency limit, default 10) and smart group join (consolidated notifications)
-- **FleetView** — the single persistent roster, below the editor: one line per top-level agent with status, description, current activity, elapsed time and tokens. At most five agent/workflow rows plus `main`; queued agents appear too. Navigate from an empty prompt with `↓` or `←`, then `↑`/`↓` and `Enter` to open a conversation or workflow inspector. Successful agents disappear immediately unless currently viewed; errors, aborted, steered and stopped agents linger 30 seconds. `/agents` retains the full history while records remain available. Configure with `fleetView` in global `subagents.json`
+- **FleetView** — the single persistent roster, below the editor: one line per top-level agent with status, description, current activity, elapsed time and tokens. At most five agent rows plus `main`; queued agents appear too. Navigate from an empty prompt with `↓` or `←`, then `↑`/`↓` and `Enter` to open a conversation. Successful agents disappear immediately unless currently viewed; errors, aborted, steered and stopped agents linger 30 seconds. `/agents` retains the full history while records remain available. Configure with `fleetView` in global `subagents.json`
 - **Conversation viewer** — select any agent in `/agents` to open a live-scrolling overlay of its full conversation (auto-follows new content, scroll up to pause). Fullscreen Pi uses a borderless full-terminal viewer with mouse controls; regular mode keeps the floating viewer. Steer a running agent inline by pressing `Enter` to open a composer, typing, then `Enter` to send (`Esc` or an empty submit returns) — the message appears as a user message and redirects the agent after its current tool. Stop a still-running agent by pressing `x` (then `x` again to confirm) — both work for background agents too. Assistant text renders as Markdown; `m` cycles that between off, assistant-only and everything (see [Viewer markdown](#persistent-settings))
 - **Custom agent types** — define agents in `.pi/agents/<name>.md` or `.agents/agents/<name>.md` (project) or globally, with YAML frontmatter: custom system prompts, model selection, thinking levels, tool restrictions, and Claude Code-compatible colored name badges
 - **Nested subagents** — opt-in, default-off delegation: a custom agent that sets `allowed_subagents` gets its own ownership-scoped `Agent`, `get_subagent_result`, and `steer_subagent` tools, depth-capped from the main session (default 2). It can control only its own children, they are stopped when it finishes, and their transcripts and token spend roll up to it. The allowlist is a privilege boundary — a child runs with its own tools, so pick it as carefully as `tools:` itself
 - **Agent mentions** — subagents are first-class: type `@general-purpose also check the RPC path` at the prompt and it goes to that agent instead of the main model, without a word of it entering the chat. One syntax covers the whole lifecycle — message it while it runs, resume it once it has finished, reopen its session from disk long after that, or start it if it never ran. Mentioning an agent that isn't running spawns it through an off-screen clone of the conversation, so it gets Claude Code's context-written prompt and a real `Agent` tool call without a word of it reaching the chat; `direct` mode starts it here from your text instead, with no model call at all. The orchestrator can `name` an agent so you address it as `@auth-audit`, and handles work in `steer_subagent`/`get_subagent_result` too. `@` completes live agents, resumable ones, and startable types alongside pi's file completion; `@main` forces text back to the main model. Configure with `agentMentions` in global `subagents.json`
-- **Scripted workflows** — a `SubagentWorkflow` tool that runs a deterministic JavaScript script orchestrating many subagents: `agent()`, `parallel()`, `pipeline()`, `phase()`, `log()` and `args`, with a pure-literal `meta` block declaring the phases. `pipeline()` has no barrier between stages, so one item can be in a later stage while another is still in the first — unlike `parallel()`, which idles every fast agent until the slowest finishes. Runs in the background with a live card, inspectable via `/agents → Workflows` or by selecting the run in FleetView. `agent()` also takes `gate: "npm test"` to verify a child by running a command (inside its worktree, when isolated) rather than asking another model, and `resume: "<label>"` to continue a child instead of re-paying its context. Scripts run in a `node:vm` sandbox on a worker thread where `Date.now()`, `Math.random()` and `eval` throw. On by default, but it stands down for company: if another extension already provides a `Workflow` or `SubagentWorkflow` tool, this one warns and disables itself for the session rather than offering the model two orchestrators. Pin it either way with `"workflowsEnabled"` in `subagents.json`. A script written for Claude Code's `Workflow` tool runs here unchanged: same globals, `schema` returns a validated object exactly as it does there, `budget` is present and always reports no token target (pi has no such directive) so its `budget.total`-guarded patterns still take the branch they were written for, and nested `workflow()` composes saved workflows one level deep. **[Full guide](https://github.com/tintinweb/pi-subagents/blob/master/docs/workflows.md)**
 - **Mid-run steering** — inject messages into running agents to redirect their work without restarting
 - **Session resume** — pick up where an agent left off, preserving full conversation context. Resumes detached by default and notifies you on completion, just like a fresh spawn; pass `run_in_background: false` to block and get the result inline
 - **Graceful turn limits** — agents get a "wrap up" warning before hard abort, producing clean partial results instead of cut-off output
@@ -110,7 +109,7 @@ Session shutdown, including reload and session replacement, releases FleetView a
 
 ### FleetView
 
-Each top-level agent occupies one line with its status, description, current activity, elapsed time and token count. Agents are ordered earliest-launched first. Queued and sessionless agents are shown immediately; `Enter` on one gives an informational message until its session is ready. The panel shows at most five agent/workflow rows plus `main`, with overflow indicators when more are available. A blank row separates the panel from the footer.
+Each top-level agent occupies one line with its status, description, current activity, elapsed time and token count. Agents are ordered earliest-launched first. Queued and sessionless agents are shown immediately; `Enter` on one gives an informational message until its session is ready. The panel shows at most five agent rows plus `main`, with overflow indicators when more are available. A blank row separates the panel from the footer.
 
 Active tools take priority in the activity preview. Between tool calls, it shows the current response text or a snippet of the latest nonempty assistant message still in the session history, including on resume. Before any assistant text exists, the preview stays empty; there is no `thinking…` placeholder. Reasoning blocks, user messages and tool results are not used as previews.
 
@@ -118,22 +117,19 @@ Active tools take priority in the activity preview. Between tool calls, it shows
   esc to interrupt · ← for agents · ↓ to manage
 
   ● main
-  ○ workflow  audit-src                                          12/40 agents · 32s · ↓ 26.4k tokens
   ○ Agent  Find auth files · reading…                                           11s · ↓ 13.1k tokens
   ○ Agent  Review parser · queued                                                    4s · ↓ 0 tokens
 ```
 
-Running [workflows](#subagentworkflow) appear as a single `workflow` row above the agents, carrying their agent counts. `Enter` opens the same two-pane inspector as `/agents → Workflows`. A run's own agents are not listed separately — they belong to the run, which reports for them, so they are filtered out of FleetView, the `/agents` menus and `@handle` resolution exactly as nested children are. They are also outside the `maxConcurrent` pool: the run has its own concurrency cap.
-
 At an **empty prompt**, press `↓` (or `←`) to focus the list. The selected row is marked `●`, the rest `○`; the selected row uses the theme's primary text color, with a bold badge when its agent has a configured `color`. `↑`/`↓` move the selection, `Enter` opens the selected agent's live conversation, and `Esc` (or `↑` above `main`) returns to the prompt. Selecting `main` returns to the normal view. Custom prompt editors implementing Pi's editor interface are supported, and typing at a non-empty prompt behaves normally.
 
-Inside the conversation, press `Enter` to steer a running agent, type a message, then `Enter` to send; `Esc` or an empty submit returns. The viewer stays open through completion so you can read the final output. Successfully completed agents disappear from the roster immediately unless currently viewed. Errors, aborted, steered and stopped agents linger for 30 seconds; workflow rows retain their separate four-second completion linger. `/agents` retains the full history while records remain available, independent of FleetView's visibility window.
+Inside the conversation, press `Enter` to steer a running agent, type a message, then `Enter` to send; `Esc` or an empty submit returns. The viewer stays open through completion so you can read the final output. Successfully completed agents disappear from the roster immediately unless currently viewed. Errors, aborted, steered and stopped agents linger for 30 seconds. `/agents` retains the full history while records remain available, independent of FleetView's visibility window.
 
 Disable the panel with `fleetView: false` in global `subagents.json`.
 
 ### Fullscreen conversation viewer
 
-Opening an agent from FleetView, `/agents`, or the workflow inspector fills the terminal when Pi's active renderer is fullscreen. Regular mode retains the centered floating viewer. The layout follows the active renderer, not a mode setting waiting for restart. Neither mode switches the main session or pauses either agent.
+Opening an agent from FleetView or `/agents` fills the terminal when Pi's active renderer is fullscreen. Regular mode retains the centered floating viewer. The layout follows the active renderer, not a mode setting waiting for restart. Neither mode switches the main session or pauses either agent.
 
 The viewer and inline `Agent` result always show the effective model and thinking level. The viewer spells out the canonical `provider/model-id`; when the effective settings differ from the request, it also shows what was asked for.
 
@@ -310,7 +306,7 @@ All fields are optional — sensible defaults for everything.
 | `skills` | `true` | `true` inherits the parent's skills; `false` inherits none. A comma-separated list preloads **only** those skills into the system prompt and does not inherit the rest (see [Skill Preloading](#skill-preloading) for discovery locations) |
 | `memory` | — | Persistent agent memory scope: `project`, `local`, or `user`. Auto-detects read-only agents |
 | `disallowed_tools` | — | Comma-separated tools to deny even if extensions provide them |
-| `isolation` | — | Set to `worktree` to run in an isolated git worktree, or `off` to refuse one even when the caller passes `isolation: "worktree"` (frontmatter is authoritative). Workflow scripts are the exception: only their `agent()` option decides. `none`, `no`, and `false` are accepted spellings of `off` |
+| `isolation` | — | Set to `worktree` to run in an isolated git worktree, or `off` to refuse one even when the caller passes `isolation: "worktree"` (frontmatter is authoritative). `none`, `no`, and `false` are accepted spellings of `off` |
 | `model` | inherit parent | Model — `provider/modelId` or fuzzy name (`"haiku"`, `"sonnet"`). Resolved tolerantly (`.`/`-` and a trailing date stamp are interchangeable) and falls back to the same model under another provider if the named one doesn't have it |
 | `thinking` | inherit | off, minimal, low, medium, high, xhigh, max — actual availability depends on your pi version and model; pi clamps unsupported levels down |
 | `max_turns` | unlimited | Max agentic turns per run before graceful shutdown, including each resume. `0` means unlimited; omit to inherit the call or default budget |
@@ -326,8 +322,8 @@ All fields are optional — sensible defaults for everything.
 
 Frontmatter is authoritative. If an agent file sets `model`, `thinking`, `max_turns`, `inherit_context`, `run_in_background`, `isolated`, or `isolation`, those values are locked for that agent. `Agent` tool parameters only fill fields the agent config leaves unspecified.
 
-- `isolated` holds on every spawn path, including `@handle` mentions, workflows and [cross-extension RPC](docs/rpc.md). Explicit `false` in the file also wins over a caller's `true`.
-- `isolation` holds on every path except workflows: only the script's `agent()` option decides there. The global `worktreeIsolation: false` setting still prevents worktree creation.
+- `isolated` holds on every spawn path, including `@handle` mentions and [cross-extension RPC](docs/rpc.md). Explicit `false` in the file also wins over a caller's `true`.
+- `isolation` holds for top-level `Agent` calls, `@handle` mentions, scheduled jobs, and cross-extension RPC. The global `worktreeIsolation: false` setting still prevents worktree creation.
 
 **Forgiving `model:` resolution.** A `model:` pin is matched against pi's model registry tolerantly, so cosmetic id variations don't silently drop the agent back to the parent's model: `.` and `-` are treated as equivalent in version numbers (`claude-haiku-4.5` ≡ `claude-haiku-4-5`), a trailing `-YYYYMMDD` date stamp is optional (`anthropic/claude-haiku-4-5-20251001` matches an undated registry id and vice-versa), and a `provider/modelId` whose named provider doesn't carry that model retries the bare id against every provider. Precedence is **exact → fuzzy under the named provider → same model under any provider → unavailable**, so an exact match always wins and dated snapshots aren't conflated. If nothing resolves, the pin can't run and the agent inherits the parent model — `/agents → Agent types` flags this case as `(unavailable, fallback: inherit)` and shows the resolved target `(→ provider/id)` when resolution lands on a different provider or version than configured. (This is distinct from [Model Scope](#model-scope) enforcement, which matches the `enabledModels` allowlist by *exact* entry.)
 
@@ -430,45 +426,6 @@ Launch a sub-agent. Choose `model` for the delegated task's complexity, required
 | `isolation` | `"off"` \| `"worktree"` | no | `worktree` runs in an isolated git worktree; `off` (the default) does not. Absent from the schema entirely when `worktreeIsolation: false` |
 | `inherit_context` | boolean | no | Fork parent conversation into agent |
 
-### `SubagentWorkflow`
-
-Run a deterministic script that orchestrates many subagents. Returns a task id immediately; the run continues in the background and notifies on completion.
-
-| Parameter | Type | Required | Description |
-|-----------|------|----------|-------------|
-| `script` | string | no | The workflow source. Must begin with `export const meta = { name, description }` |
-| `scriptPath` | string | no | Path to a script file. Takes precedence over `script` and `name` |
-| `name` | string | no | A saved workflow — `<name>.js` in `.pi/workflows/`, `.agents/workflows/` or `<agent dir>/workflows/`, carrying an `export const meta` declaration |
-| `args` | any | no | Passed through to the script as the `args` global, verbatim |
-| `resumeFromRunId` | string | no | Replay an earlier run in this session — its unchanged leading `agent()` calls return their recorded results instead of spawning |
-| `title` / `description` | string | no | Accepted and ignored, as in Claude Code — a workflow is named by its `meta` block |
-
-At least one of `script` / `scriptPath` / `name` is required; `scriptPath` wins over `script`, which wins over `name`. Each invocation's script is persisted to the session directory and its path returned, so iterating means editing that file and re-running rather than resending the source. A saved workflow reports its own file instead, so the same loop works on it — project `.pi/workflows/` shadows a same-named global one. Those directories are ordinary folders that may hold other scripts, so only files carrying the `export const meta = { name, description }` declaration are listed or resolved; naming anything else reports that it is not a workflow rather than running it. The check is a regex over the source — nothing in the file is executed to make it, and even a real parse evaluates only the `meta` object literal, in an empty `node:vm` context with a 100ms bound.
-
-```js
-export const meta = {
-  name: 'auth-audit',
-  description: 'Find routes missing auth checks, then verify each finding',
-  phases: [{ title: 'Scan' }, { title: 'Audit' }],
-}
-
-phase('Scan')
-const listing = await agent('List every route file under src/routes/. One path per line.')
-const files = listing.split('\n').map(s => s.trim()).filter(Boolean)
-log('auditing ' + files.length + ' files')
-
-phase('Audit')
-return await pipeline(
-  files,
-  file => agent(`Audit ${file} for missing auth checks.`, { label: `audit:${file}` }),
-  (found, file) => agent(`Try to REFUTE this finding about ${file}: ${found}`, { label: `verify:${file}` }),
-)
-```
-
-Concurrency is capped at `max(1, min(16, cpus - 2))` — the run's own limit, independent of the session's `maxConcurrent` pool, which its agents do not enter. There are 1000 agents per run and 4096 items per `parallel`/`pipeline` call.
-
-**Full guide:** [`docs/workflows.md`](https://github.com/tintinweb/pi-subagents/blob/master/docs/workflows.md) — how the model writes the script for you, how to edit and re-run it, how to save one as a reusable named workflow, plus the complete `agent()` option reference, recipes and troubleshooting.
-
 ### `get_subagent_result`
 
 Check status and retrieve results from a background agent.
@@ -496,44 +453,7 @@ Send a steering message to a running agent. The message interrupts after the cur
 
 | Command | Description |
 |---------|-------------|
-| `/agents` | Interactive agent management menu — agent types, running agents, scheduled jobs, workflow runs |
-
-`/agents → Workflows` (shown only when [workflows](#persistent-settings) are on) opens a framed two-pane inspector over a run, with two levels of depth:
-
-```
- audit-src
- Dynamically discover files under src/ and audit each …                    1/3 agents · 32s
-
- ╭ Phases ──────────┬ Discover · 1 agent ──────────────────────────────────────────────╮
- │ ❯ ✔ Discover 1/1 │ ❯ ✔ discover:src Opus 5 (1M context) · 26.4k tok             25s │
- │   2 Audit    0/2 │                                                                  │
- │   3 Verify       │                                                                  │
- │   4 Synthesize   │                                                                  │
- ╰──────────────────┴──────────────────────────────────────────────────────────────────╯
- ↑↓ select · ⏎ open · f filter · x stop · esc close · c convo
-```
-
-The overview puts the phases on the left (a phase shows its number until it finishes, then `✔`/`✘`) and the selected phase's agents on the right. `⏎` opens one: the agents move to the left pane and the right becomes that agent's **Prompt**, **Activity** and **Outcome**, with `⏎` now expanding the prompt and `esc` going back a level rather than closing. `↑↓` (or `j`/`k`) move and `f` cycles the state filter, naming it in the pane title. The dialog opens as a centered overlay, like the conversation viewer in regular mode; the frame sizes itself to what it holds, between six rows and twenty-two, so a three-agent run is not twenty rows of nothing and a two-hundred-agent one scrolls inside the pane. Long titles truncate with `…` rather than tearing it. With more than one workflow in the session it asks which, newest first.
-
-The run itself takes five keys, and the footer offers each only while it can actually do something:
-
-| Key | What it does |
-|-----|--------------|
-| `x` | Stop the run. Live runs only — a settled one has nothing left to stop |
-| `p` | Pause / resume. Pausing stops *starting* agents; ones already running are left to finish, because killing model work mid-turn throws away everything it has spent. Held time is subtracted from the run's elapsed clock |
-| `s` | Skip the selected agent: its `agent()` call returns `null`, exactly as a terminal failure does, and the row renders skipped. Offered while the agent is queued or running |
-| `r` | Retry the selected agent: the child is stopped and the same call runs again, so the script's `agent()` promise is still the one waiting and gets the new answer. Running agents only — once a call has settled its value is already the script's, and a re-run would have nowhere to put one. The row then reads `attempt 2 · user retry` |
-| `c` | Open the selected agent's **conversation** — the same live, scrolling viewer a fleet-list row opens, over the dialog, which hides itself underneath and comes back when you close it. The one key here that shows something rather than changing the run, so it works at both levels and on an agent that has already finished; reading what a child actually did is most of why anyone opens the inspector. Offered once the child has a record to open, which excludes a queued agent and one replayed from the resume journal. Records are swept ten minutes after they finish, and the key says so rather than opening an empty viewer |
-
-Skipping is immediate for a running agent and for one held at a pause; an agent parked behind the concurrency limit takes its skip when it reaches the front of the queue.
-
-### CLI flags
-
-| Flag | Description |
-|------|-------------|
-| `--subagents-workflow-file=<path>` | Run a workflow script at session start |
-
-Use the `=` form. The bare `--flag value` spelling consumes the next argument, so `pi --subagents-workflow-file review.js "do the thing"` would take the prompt as the flag's value. Composes with headless mode: `pi -p --subagents-workflow-file=review.js`. With no tool call to attach to, the run renders as a session entry and its result is handed to the model as context for its next turn.
+| `/agents` | Interactive agent management menu — agent types, running agents, scheduled jobs |
 
 The `/agents` command opens an interactive menu:
 
@@ -582,7 +502,7 @@ The two are deliberately **not** one limit. A foreground agent blocks the parent
 
 The foreground pool does not cover `resume`: a foreground resume reopens an existing session and never reaches the spawn path, so several blocking resumes in one message can still run at once. A *background* resume does take a background slot and queues behind them like any other background agent.
 
-Nested children and a [workflow](#subagentworkflow)'s agents are outside the pool entirely. A nested child would deadlock behind a parent waiting on it; a workflow already bounds its own fan-out at `max(1, min(16, cpus - 2))`, and counting its agents twice would let one run fill the session's pool and starve everything else.
+Nested children are outside both pools: a nested child would deadlock behind a parent waiting on it.
 
 ## Join Strategies
 
@@ -598,7 +518,7 @@ When background agents complete, they notify the main agent. The **join mode** c
 
 **Delivery timing:** Individual and group notifications retain their 200 ms hold. While the parent is active, including preparation and retries, ready notifications stay in an extension-owned outbox. At normal `agent_before_settle`, unread results are appended as custom-message entries and request a low-level continuation, without a new `before_agent_start`. An idle unread completion still wakes the parent. One shared 200 ms idle recheck prevents ready notifications getting stranded during manual compaction; it makes no model or tool calls and stops when no ready, unpaused entries remain. Consumption through `get_subagent_result` or RPC is rechecked immediately before handoff, including for partial groups; resuming an agent invalidates its old pending completion.
 
-Escape and exhausted provider errors do not automatically restart the parent for notifications already held: those remain eligible for the next parent activity, subject to normal record retention. A genuinely new completion can still wake an idle parent afterward. Shutdown, including session replacement, discards pending notifications; an attempted switch cancelled before shutdown leaves them eligible. Once a notification has been handed to Pi, later consumption cannot retract it: Pi 1.4 has no selective follow-up cancellation API. Workflow-run notifications are unchanged.
+Escape and exhausted provider errors do not automatically restart the parent for notifications already held: those remain eligible for the next parent activity, subject to normal record retention. A genuinely new completion can still wake an idle parent afterward. Shutdown, including session replacement, discards pending notifications; an attempted switch cancelled before shutdown leaves them eligible. Once a notification has been handed to Pi, later consumption cannot retract it: Pi 1.4 has no selective follow-up cancellation API.
 
 **Configuration:**
 - Set `defaultJoinMode` in global `subagents.json`.
@@ -628,7 +548,7 @@ When on, each subagent spawn's effective model is validated against pi's own `en
 
 ## Persistent Settings
 
-Operational settings are read at extension initialization from `<getAgentDir()>/subagents.json` (default `~/.pi/agent/subagents.json`, honoring `PI_CODING_AGENT_DIR`). Edit this global file manually, then reload the extension or restart pi to apply changes; the extension does not write settings or expose a settings write API. Existing `<cwd>/.pi/subagents.json` files are ignored, not deleted or migrated. Manually copy any wanted preferences into the global file. Project agent files, workflows and Pi's own settings remain separate.
+Operational settings are read at extension initialization from `<getAgentDir()>/subagents.json` (default `~/.pi/agent/subagents.json`, honoring `PI_CODING_AGENT_DIR`). Edit this global file manually, then reload the extension or restart pi to apply changes; the extension does not write settings or expose a settings write API. Existing `<cwd>/.pi/subagents.json` files are ignored, not deleted or migrated. Manually copy any wanted preferences into the global file. Project agent files and Pi's own settings remain separate.
 
 Missing fields fall back to the hardcoded defaults (max concurrency `10`, max foreground concurrency `0` = unlimited, default max turns unlimited, grace turns `5`, nested depth `2`, join mode `smart`, defaults enabled).
 
@@ -681,13 +601,7 @@ Two rewrites are suppressed outright rather than left to the mode, because they 
 
 Turn `all` on for tools that genuinely emit Markdown, and off again for a diff or a log. `m` in the viewer cycles the three in memory, initialized from the global `viewerMarkdown` setting; the choice lasts until the extension reloads or pi restarts and is never written to settings — the footer shows which is in force as `m raw` / `m md` / `m md+`. Code fences are syntax-highlighted using pi's own Markdown theme — which is also why fenced code is the one part of a result *not* dimmed under `all`; result prose still is, so the transcript keeps its hierarchy.
 
-**Workflows** (`workflowsEnabled`, default `true`): the master switch for scripted workflows. Set it in global `subagents.json`. Off, the `SubagentWorkflow` tool is never registered — the model is not told the feature exists and cannot call it, so it costs no tool-spec context — the `/agents → Workflows` entry is hidden, and `--subagents-workflow-file` refuses with a pointer to the setting rather than doing nothing. Read at extension load, so it applies on the next pi session; runs already in flight are left alone.
-
-Leaving it unset is not quite the same as `true`. Unset means *auto*: on, unless another extension already provides a workflow tool, in which case this one warns and stands down for the session. Two orchestrators in one tool spec is a worse default than none — the model has to guess which to call and pays for both descriptions to find out — and the extension that was installed on purpose is the one that should survive. Setting `workflowsEnabled` explicitly pins the answer: `true` keeps ours whatever else is loaded, `false` is off regardless.
-
-The match is on the exact tool names `Workflow` (Claude Code's) and `SubagentWorkflow` (ours), never a substring, so a `list_workflows` or `github_workflow_run` from some CI integration does not silently take the feature down. The check runs at `session_start` and nowhere earlier, because `getAllTools` throws during extension loading and load order means a check at registration time could not see an extension that has not loaded yet — so the tool is registered first and withdrawn from the active set through `setActiveTools`, which rebuilds the system prompt before any turn runs. When the other extension took the `SubagentWorkflow` name itself, pi's first-registration-wins rule already dropped ours, so there is nothing to withdraw and only the menu and the CLI flag come down.
-
-**Agent tool description:** The `Agent` tool uses a compact description with a dynamic list of available agent types and their tool scopes. The separate `SubagentWorkflow` description retains its full dynamic type list and workflow guidance.
+**Agent tool description:** The `Agent` tool uses a compact description with a dynamic list of available agent types and their tool scopes.
 
 **Example — global defaults for a beefy machine:**
 
@@ -716,7 +630,7 @@ Agent lifecycle events are emitted via `pi.events.emit()` so other extensions ca
 | `subagents:completed` | Agent finished successfully (background and foreground) | `id`, `type`, `description`, `status`, `durationMs`, `tokens` (display total, `{ input, output, total }` — see the note below), `usage` (the run's spend as a pi `Usage`: token components including `cacheRead`, plus `cost.total` in USD; absent when nothing was spent), `toolUses`, `result` |
 | `subagents:failed` | Agent errored, stopped, or aborted (background and foreground) | identical payload to `subagents:completed` — both are built by the same formatter, so `error` and `status` are present on that row too, just empty |
 | `subagents:steered` | Steering message accepted — fires for a *queued* steer as well as a delivered one | `id`, `message` |
-| `subagents:usage` | Each nonzero assistant-message usage delta, live for every agent, including nested and workflow children and resumed runs | `id`, `type`, `description`, `depth`, `usage` (that message's spend as a pi `Usage`). Optional keys are omitted when unavailable: `model` (`provider/id`), `thinking` (recorded effective level), `requestedThinking` (a recorded request that differed from that level), `parentAgentId`, `workflowId` |
+| `subagents:usage` | Each nonzero assistant-message usage delta, live for every agent, including nested children and resumed runs | `id`, `type`, `description`, `depth`, `usage` (that message's spend as a pi `Usage`). Optional keys are omitted when unavailable: `model` (`provider/id`), `thinking` (recorded effective level), `requestedThinking` (a recorded request that differed from that level), `parentAgentId` |
 | `subagents:disposed` | After awaited, bounded manager teardown at the end of `session_shutdown`. Best-effort flush point, **not a final-spend barrier**. Consumers flushing on quit must do so synchronously: the event bus does not await listeners | `{}` |
 | `subagents:compacted` | Agent's session successfully compacted | `id`, `type`, `description`, `reason` (`"manual"` / `"threshold"` / `"overflow"`), `tokensBefore`, `compactionCount` |
 | `subagents:scheduled` | Schedule lifecycle change | `{ type: "added" \| "removed" \| "updated" \| "fired" \| "error", … }` (job/agentId/error fields per type) |
@@ -724,9 +638,9 @@ Agent lifecycle events are emitted via `pi.events.emit()` so other extensions ca
 | `subagents:ready` | RPC handlers registered and armed — fired on session start; not emitted in a session that excludes pi-subagents | `{}` (empty object) |
 | `subagents:settings_loaded` | Global settings applied at extension init | `settings` |
 
-The four agent-lifecycle events — `subagents:started`, `:completed`, `:failed`, `:compacted` — are emitted for **top-level agents only**; nested and workflow children report through their owner. `subagents:usage` is deliberately different: each message is attributed once to the agent that spent it, without the ancestor rollups used by lifetime records. Sum these deltas to track subagent spend; do not add lifecycle-event totals to them. Events are emitted regardless of `reportUsage` or `showCost`; they do not themselves add spend to the parent session's totals. This is a live event stream, not a persisted or replayed ledger. The usage adapter fills `cost.total`; per-kind cost fields remain zero because that breakdown is not retained.
+The four agent-lifecycle events — `subagents:started`, `:completed`, `:failed`, `:compacted` — are emitted for **top-level agents only**; nested children report through their owner. `subagents:usage` is deliberately different: each message is attributed once to the agent that spent it, without the ancestor rollups used by lifetime records. Sum these deltas to track subagent spend; do not add lifecycle-event totals to them. Events are emitted regardless of `reportUsage` or `showCost`; they do not themselves add spend to the parent session's totals. This is a live event stream, not a persisted or replayed ledger. The usage adapter fills `cost.total`; per-kind cost fields remain zero because that breakdown is not retained.
 
-Model/thinking metadata comes from the record's invocation snapshot, not each message, and is not refreshed on resume. Nested records can omit `requestedThinking`; nested descendants of workflow children carry `parentAgentId` but do not inherit `workflowId`.
+Model/thinking metadata comes from the record's invocation snapshot, not each message, and is not refreshed on resume. Nested records can omit `requestedThinking`.
 
 `subagents:disposed` lets a ledger flush usage observed during the existing teardown: its own `session_shutdown` handler may have run earlier. Teardown does not join every active run/resume, child shutdown handlers have a timeout, and late-admitted work can still emit usage afterward; this event does not guarantee complete final spend. Accumulate deltas synchronously and keep the subscription through this event. On quit, use synchronous persistence such as `writeFileSync`, not `fs.promises`; nothing after an event listener's first `await` is guaranteed before Pi exits. It also fires on session replacement, but merely attempting a switch does not emit it.
 
@@ -868,7 +782,7 @@ A worktree is a *copy*, so the agent cannot see uncommitted or staged changes in
 Three levers, from narrowest to broadest:
 
 - **Per call** — omit `isolation`, or pass `isolation: "off"`. The explicit value exists because some models fill every optional parameter they are offered; with `worktree` as the only legal value they had no way to decline one (#231, #184).
-- **Per agent** — `isolation: off` in an agent file. Frontmatter is authoritative, so this refuses a worktree even when the caller passes `isolation: "worktree"` — the only way to override a caller. Workflow `agent()` calls are the exception: only the script's option decides there.
+- **Per agent** — `isolation: off` in an agent file. Frontmatter is authoritative, so this refuses a worktree even when the caller passes `isolation: "worktree"` — the only way to override a caller.
 - **Global** — `"worktreeIsolation": false` in global `subagents.json`. The `Agent` tool's `isolation` parameter disappears from the schema entirely, along with the usage-note bullet that describes it (so it costs the model no context and cannot be passed), and worktree creation is refused on every other path too: agent files, scheduled jobs, and cross-extension RPC. The `/agents` generator also stops offering `isolation:` when writing a new agent file. The schema and the description are both built at tool registration, so they appear or disappear in the next pi session.
 
   Schema and prose are gated together on purpose. Leaving the bullet in would teach the model to pass a field that is no longer declared — accepted silently, then dropped — and since a refused worktree carries no note on the result, the model would have every reason to go on reporting a `pi-agent-*` branch that was never created.
@@ -920,10 +834,7 @@ This is useful for creating agents that inherit extension tools but should not h
 
 ```
 docs/                 # Long-form guides (shipped to npm; README links out to them)
-  workflows.md        # SubagentWorkflow: writing, editing, saving and re-running scripts
   rpc.md              # Cross-extension integration: pi.events, subagents:rpc:*, manager registry
-examples/
-  workflows/          # Runnable examples, executed by test/workflow-examples.test.ts
 test/                 # vitest suite; e2e/ and perf/ subdirectories
 src/
   index.ts            # Extension entry: tool/command registration, /agents menu, rendering
@@ -970,14 +881,6 @@ src/
   settings.ts         # Read global subagents.json settings
   env.ts              # Environment detection (git, platform)
 
-  workflow/
-    meta.ts           # Extract and validate a script's pure-literal `meta` block
-    worker-source.ts  # The sandbox: vm context, determinism prelude, script globals
-    runtime.ts        # Worker lifecycle, RPC bridge, semaphore, caps, gate/resume
-    progress.ts       # Progress event log and every derived view of it (pure)
-    host.ts           # WorkflowHost adapter over AgentManager
-    task.ts           # local_workflow task record and batched progress updates
-    tool-description.ts # Model-facing description carrying the orchestration patterns
   ui/
     agent-display.ts      # Shared agent activity, formatting and display helpers
     fleet-list.ts         # FleetView: persistent roster and activity below the editor
@@ -986,8 +889,6 @@ src/
     agent-mention.ts      # `@` roster (running, resumable, and startable agents) + popup rows
     schedule-menu.ts      # /agents → Scheduled jobs submenu
     select-item.ts        # Collision-safe ctx.ui.select wrapper (numbered rows)
-    workflow-card.ts      # Inline workflow card (tool result and session entry)
-    workflow-dialog.ts    # /agents → Workflows two-pane inspector
 ```
 
 ## License

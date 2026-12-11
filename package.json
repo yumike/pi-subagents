@@ -1,7 +1,7 @@
 {
   "name": "@tintinweb/pi-subagents",
   "version": "0.19.0",
-  "description": "A pi extension that brings Claude Code-like sub-agents and workflow orchestration to pi — parallel execution, live fleet view, custom agent types, mid-run steering, dynamic workflows, Claude Code compatibility, look and feel.",
+  "description": "A pi extension that brings Claude Code-like sub-agents to pi — parallel execution, live fleet view, custom agent types, mid-run steering, Claude Code compatibility, look and feel.",
   "author": "tintinweb",
   "license": "MIT",
   "repository": {
@@ -27,8 +27,7 @@
     "@earendil-works/pi-ai": "*",
     "@earendil-works/pi-coding-agent": "*",
     "@earendil-works/pi-tui": "*",
-    "@sinclair/typebox": "*",
-    "typebox": "*"
+    "@sinclair/typebox": "*"
   },
   "dependencies": {
     "croner": "^10.0.1",
@@ -56,7 +55,6 @@
     "@sinclair/typebox": "^0.34.49",
     "@types/node": "^25.5.0",
     "@vitest/coverage-istanbul": "^4.1.10",
-    "typebox": "^1.3.7",
     "typescript": "^6.0.0",
     "vitest": "^4.0.18"
   },

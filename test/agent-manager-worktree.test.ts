@@ -51,7 +51,6 @@ describe("AgentManager — retained worktree recovery", () => {
       session,
       aborted: false,
       steered: false,
-      structuredJson: '{"answer":42}',
     });
   });
 
@@ -82,7 +81,6 @@ describe("AgentManager — retained worktree recovery", () => {
     expectRecovery(record.result);
     expect(record.result).toContain("Branch: `saved-before-failure`");
     expect(record.worktreeResult).toEqual(cleanup);
-    expect(record.structuredJson).toBe('{"answer":42}');
     expect(onComplete).toHaveBeenCalledOnce();
     expect(onComplete.mock.calls[0][0].result).toBe(record.result);
     expect(record.resultConsumed).toBeFalsy();

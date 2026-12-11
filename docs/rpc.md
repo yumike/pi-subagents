@@ -23,7 +23,6 @@ For the channel list, the reply envelope, the per-channel snippets and the event
 | `thinkingLevel` | ThinkingLevel | Clamped to what the resolved model supports |
 | `isBackground` | boolean | Occupies a `maxConcurrent` slot and queues behind them. Every RPC spawn runs detached regardless; this is what decides whether it is *pooled* |
 | `bypassQueue` | boolean | Starts immediately even when the concurrency limit would queue it. The slot is still counted once running |
-| `structuredOutput` | CompiledSchema | Makes the child report through a `StructuredOutput` tool |
 | `isolation` | `"worktree"` | Temp git worktree, committed to a `pi-agent-*` branch on completion. The agent file's `isolation:` wins: `worktree` applies even when this is omitted, and `off` refuses it |
 | `cwd` | absolute path | The agent's tools operate here; `.pi` config still loads from the parent session's project |
 | `invocation` | AgentInvocation | Resolved snapshot used for UI display |
@@ -35,7 +34,6 @@ For the channel list, the reply envelope, the per-channel snippets and the event
 | Field | Why it is taken away |
 |---|---|
 | `parentAgentId` | Ownership. A forged parent hides your agent under someone else's nested tools |
-| `workflowId` | A forged value would hide an RPC-spawned agent inside someone else's workflow — and take it out of the concurrency pool with it |
 | `depth`, `maxSubagentDepth` | The nesting cap is inherited, not declared |
 | `configCwd` | Config-discovery root; only nested launches may set it |
 | `rootSessionId` | Names a transcript directory, so a forged value is a path-traversal primitive |
@@ -45,11 +43,10 @@ For the channel list, the reply envelope, the per-channel snippets and the event
 
 **Silently overwritten** — `onToolActivity`, `onTextDelta`, `onTurnEnd`, `onSessionCreated` and `onAssistantUsage` are replaced by the activity tracker's own (`src/index.ts:693`). Every programmatic spawn passes through one funnel so none can supply half-wired callbacks; a half-wired tracker renders worse than none, which is the bug behind a row that reads `thinking…` for an agent's whole life ([#181](https://github.com/tintinweb/pi-subagents/pull/181)).
 
-Four things that are not obvious from the tables:
+Three things that are not obvious from the tables:
 
 - **Nothing is required at runtime.** `description` is non-optional in TypeScript and never validated. A spawn with no `options` at all is legal and is what `test/cross-extension-rpc.test.ts:81-94` pins.
 - **`bypassQueue` is not stripped.** Its own doc comment scopes it to the scheduler and the `/agents` generator, but a bus caller can set it and skip the `maxConcurrent` check.
-- **`structuredOutput` is documented "set only by the workflow host"** (`src/agent-manager.ts:231-234`) and is also not stripped.
 - **`signal` and the `on*` callbacks are function values.** They work only because the bus is in-process. A caller that genuinely serializes its payload cannot use them, and they arrive as `undefined` rather than failing.
 
 ### Names that look right and are not
@@ -65,7 +62,7 @@ One of these already shipped as a bug in this project's own README example, so i
 | `max_turns` / `thinking` / `inherit_context` | Ignored — tool and frontmatter spellings | `maxTurns` / `thinkingLevel` / `inheritContext` |
 | `memory` | Nothing. **There is no such option** | Memory scope comes only from the agent definition's frontmatter |
 
-**None of these produce an error.** Option keys are not validated on this path at all — unknown ones are accepted and dropped. (Contrast `agent()` inside a [workflow](workflows.md), which rejects unknown keys by name.)
+**None of these produce an error.** Option keys are not validated on this path at all — unknown ones are accepted and dropped.
 
 ## Errors
 
@@ -86,7 +83,7 @@ Every failure reaches the caller as `{ success: false, error }`, where `error` i
 | `Cannot run with isolation: "worktree" — not a git repo, no commits yet, or 'git worktree add' failed.` | `src/agent-manager.ts:716-719`, surfaced through `awaitStartup` |
 | git plumbing failures | `src/worktree.ts:76` |
 | `Agent not found` | stop — `src/cross-extension-rpc.ts:170` |
-| `Agent is owned by another agent or workflow` | stop — `:178` |
+| `Agent is owned by another agent` | stop |
 | `Agent is not running` | stop — `:182`. The record exists, so it has already settled |
 | `Agent not found or still running` | consume — `:193` |
 
@@ -98,16 +95,13 @@ Three things the table cannot show:
 
 ## Ownership
 
-`isTopLevelAgent(record)` is `parentAgentId === undefined && workflowId === undefined` (`src/agent-manager.ts:122-126`). `subagents:rpc:stop` enforces it (`src/cross-extension-rpc.ts:178`): a nested child or a workflow's agent is owned by something that is *waiting on it*, and aborting it out from under that owner turns another extension's stop into a failed step. It is defence in depth rather than a live hole — no RPC hands out agent ids, so a caller has no ordinary way to name one it does not own.
+`isTopLevelAgent(record)` selects records without a `parentAgentId`. `subagents:rpc:stop` enforces it: a nested child belongs to its parent, and stopping it externally would interfere with its owner's work.
 
-Two asymmetries to know about, stated as they are:
+**Stop takes an id only** (`src/index.ts:806`). Consume takes an id *or* an `@handle`, through `resolveAgentRef` (`src/index.ts:816` → `:731-736`).
 
-- **Stop takes an id only** (`src/index.ts:806`). Consume takes an id *or* an `@handle`, through `resolveAgentRef` (`src/index.ts:816` → `:731-736`).
-- **Consume checks `parentAgentId` but not `workflowId`** (`src/index.ts:816`). A workflow-owned agent's result can be marked consumed over the bus even though the same agent cannot be stopped.
+The same predicate scopes the agent lifecycle events: `subagents:started`, `:completed`, `:failed` and `:compacted` return early for nested agents (the manager callbacks in `src/index.ts`). **`subagents:usage` includes all agents**, including nested children and resumed runs. It carries one nonzero message's spend, attributed to the agent that produced it, rather than a lifetime total that includes descendants. A ledger can sum these deltas without double-counting ancestor rollups. `reportUsage` and `showCost` do not gate this event, and emitting it does not change the parent's usage totals.
 
-The same predicate scopes the agent lifecycle events: `subagents:started`, `:completed`, `:failed` and `:compacted` return early for nested and workflow-owned agents (the manager callbacks in `src/index.ts`). **`subagents:usage` includes all agents**, including nested and workflow children and resumed runs. It carries one nonzero message's spend, attributed to the agent that produced it, rather than a lifetime total that includes descendants. A ledger can sum these deltas without double-counting ancestor rollups. `reportUsage` and `showCost` do not gate this event, and emitting it does not change the parent's usage totals.
-
-Metadata comes from the record's invocation snapshot, not each assistant message; model/thinking are not refreshed on resume. Nested records can lack `requestedThinking`, and nested descendants of workflow children have `parentAgentId` without inheriting `workflowId`. Unknown optional keys are omitted, not present with `undefined`. Only `usage.cost.total` is populated; per-kind costs are zero because their breakdown is not retained. This is a live stream with no persistence or replay.
+Metadata comes from the record's invocation snapshot, not each assistant message; model/thinking are not refreshed on resume. Nested records can lack `requestedThinking`. Unknown optional keys are omitted, not present with `undefined`. Only `usage.cost.total` is populated; per-kind costs are zero because their breakdown is not retained. This is a live stream with no persistence or replay.
 
 **`subagents:disposed` follows awaited manager teardown at the end of `session_shutdown`, but is not a final-spend barrier.** It is a later flush point than a consumer's own shutdown handler, which may have run before child-session disposal. Existing teardown snapshots retained sessions and bounds child handlers to three seconds; it does not join every active run/resume or close admission to late work. Outstanding usage can be lost when session listeners are removed, and late-admitted work can emit usage after this event. No complete final ledger is guaranteed.
 
@@ -135,7 +129,7 @@ One shared 200 ms idle recheck handles manual compaction returning to idle witho
 
 Escape and exhausted provider errors leave already-held unread notifications eligible for the next parent activity, without restarting the parent immediately. This also covers timers whose 200 ms hold has not expired. New completions arriving afterward can still wake an idle parent; this is not a global notification mute. Consumed entries are discarded, and resuming an agent invalidates the old run's pending notification even if the resume queues and is stopped before starting. These entries are in-memory and subject to normal record retention; shutdown/session replacement discards them rather than sending them into the new session. A cancelled switch before shutdown keeps them eligible.
 
-Boundary drafts are committed as session entries (`entry_appended`), not ordinary `message_end` events. Observers needing the notification itself should inspect the committed custom messages or handle that entry event. The custom type, XML content and renderer details are unchanged. Workflow-run notifications are outside this outbox.
+Boundary drafts are committed as session entries (`entry_appended`), not ordinary `message_end` events. Observers needing the notification itself should inspect the committed custom messages or handle that entry event. The custom type, XML content and renderer details are unchanged.
 
 Fire-and-forget is the intended use: the reply carries nothing to act on, and the channel sits outside the `subagents:rpc:ping` version handshake on purpose (`src/cross-extension-rpc.ts:190`), so you can send it unconditionally and an older pi-subagents with no handler simply keeps notifying.
 
@@ -188,12 +182,10 @@ This document has no test of its own, so it is worth knowing which claims are ac
 | `test/deferred-agent-notifications.test.ts` | Real extension/manager with mocked runner and core follow-up queue | Consumption by ID/handle/RPC before and after the hold, unread wakeups, groups/partial groups, resume generations, abort/error retention, preparation/retry gaps, manual-compaction idle recovery, boundary-handler composition, user follow-ups and shutdown |
 | `test/usage-events.test.ts` | Real extension/manager with a mocked runner | Per-message attribution, ownership metadata, resume, settings independence and disposal ordering |
 
-Not pinned anywhere, so treat them as descriptions rather than contracts: the `SpawnOptions.cwd` error strings, `subagents:ready`'s `{}` payload, and consume's missing `workflowId` check.
+Not pinned anywhere, so treat them as descriptions rather than contracts: the `SpawnOptions.cwd` error strings, `subagents:ready`'s `{}` payload.
 
 ## Reference implementation
 
 [**`tintinweb/pi-tasks`**](https://github.com/tintinweb/pi-tasks) is the working integration and the one this surface was shaped by. Its `TaskExecute` drives `subagents:rpc:spawn` — including the serialized `"provider/modelId"` string form that the boundary now resolves — and its `TaskOutput` drives `subagents:rpc:consume`, which exists because pi-tasks joins an agent on `subagents:completed` and reports the result itself ([pi-tasks#62](https://github.com/tintinweb/pi-tasks/issues/62)).
 
 Read it for the shape of the whole loop: waiting on `subagents:ready`, keeping an id-keyed map of outstanding spawns, resolving each from the `subagents:completed` / `subagents:failed` handler, and consuming the result in the same synchronous handler that reports it.
-
-If what you want is many coordinated agents rather than one, hand a script to [`SubagentWorkflow`](workflows.md) instead of fanning out over `subagents:rpc:spawn` — and note that a workflow's agents are not yours: they emit usage deltas but no agent lifecycle events, and `subagents:rpc:stop` refuses them.

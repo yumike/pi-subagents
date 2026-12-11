@@ -8,19 +8,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
-- **Task-aware model and reasoning guidance.** Agent and workflow descriptions now encourage choosing a model and reasoning effort for each delegated task rather than routinely matching the parent. Fields remain optional; inheritance and agent-file pin precedence are unchanged.
+- **Task-aware model and reasoning guidance.** Agent descriptions now encourage choosing a model and reasoning effort for each delegated task rather than routinely matching the parent. Fields remain optional; inheritance and agent-file pin precedence are unchanged.
 - **BREAKING: Operational settings are global and read-only.** The `/agents` Settings UI and `subagents:settings_changed` event are removed; project `.pi/subagents.json` files are ignored without deletion or migration. Manually move wanted preferences into `<getAgentDir()>/subagents.json` (default `~/.pi/agent/subagents.json`); the viewer's `m` toggle now changes only in-memory state until reload or restart.
 - **BREAKING: The Agent tool uses only the compact description.** `toolDescriptionMode` and custom description file lookup are removed; legacy setting values and global/project `agent-tool-description.md` files are ignored, not deleted. You may remove them manually; compact users need no mandatory migration.
 
 ### Removed
-- **BREAKING: The built-in `Plan` agent is removed.** Plan in the main session or use `general-purpose` with a planning brief. Update workflow references to the old built-in; custom agents named `Plan` still work.
+- **BREAKING: Scripted subagent workflows.** `SubagentWorkflow`, its run inspector, `workflowsEnabled`, and `--subagents-workflow-file` are removed. Existing scripts cannot run through this extension; use regular `Agent` calls or another orchestration tool instead.
+- **BREAKING: The built-in `Plan` agent is removed.** Plan in the main session or use `general-purpose` with a planning brief. Update references to the old built-in; custom agents named `Plan` still work.
 - **BREAKING: The built-in `Explore` agent is removed.** Search directly or delegate to `general-purpose` with a search brief. Update references to the old built-in; custom agents named `Explore` still work.
 
 ### Fixed
 - **CI compatibility with current Git and Pi.** The worktree recovery test no longer depends on Git's exact diagnostic wording, and the conversation viewer accepts read-only rendered lines.
-- **Consumed background-agent results no longer queue redundant parent turns while the parent is busy.** Individual and grouped completions keep their 200 ms hold, then remain cancellable until a normal settlement boundary rechecks consumption and run identity. Unread results still wake the parent; Escape and exhausted provider errors retain already-held notifications for the next activity instead of immediately restarting it. Notification content and workflow-run delivery are unchanged.
+- **Consumed background-agent results no longer queue redundant parent turns while the parent is busy.** Individual and grouped completions keep their 200 ms hold, then remain cancellable until a normal settlement boundary rechecks consumption and run identity. Unread results still wake the parent; Escape and exhausted provider errors retain already-held notifications for the next activity instead of immediately restarting it. Notification content is unchanged.
 - **Failed worktree preservation now retains the checkout for recovery.** Status, staging, preservation-commit, or branch-creation failures return its path and an explicit error instead of removing it.
-- **The workflow stand-down now recognises a lowercase `workflow` tool** ([#283](https://github.com/tintinweb/pi-subagents/issues/283) — thanks [@zampierilucas](https://github.com/zampierilucas)). The match is exact on purpose, and the set held `Workflow` and `SubagentWorkflow` only, so `@quintinshaw/pi-dynamic-workflows` — which registers lowercase `workflow` — never tripped it: with `workflowsEnabled` unset, both orchestrators reached the model and nothing warned. Adding the third name is the whole fix; exactness is kept, so a `list_workflows` still cannot take the feature down.
+
 
 ## [0.19.0] - 2026-08-25
 

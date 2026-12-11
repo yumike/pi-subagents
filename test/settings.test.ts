@@ -41,11 +41,11 @@ describe("read-only global settings", () => {
   }
 
   it("preserves defaults when global settings are absent, ignoring project settings", () => {
-    writeProject({ maxConcurrent: 1, workflowsEnabled: false });
+    writeProject({ maxConcurrent: 1, defaultMaxTurns: 50 });
     expect(loadSettings()).toEqual({});
     expect(existsSync(globalFile())).toBe(false);
     expect(JSON.parse(readFileSync(projectFile(), "utf-8"))).toEqual({
-      maxConcurrent: 1, workflowsEnabled: false,
+      maxConcurrent: 1, defaultMaxTurns: 50,
     });
   });
 
@@ -88,7 +88,7 @@ describe("read-only global settings", () => {
   it.each([
     "backgroundByDefault", "schedulingEnabled", "scopeModels", "strictAgentFiles",
     "disableDefaultAgents", "fleetView", "rememberAgents", "outputTranscript",
-    "worktreeIsolation", "workflowsEnabled", "reportUsage", "showCost",
+    "worktreeIsolation", "reportUsage", "showCost",
   ])("loads %s booleans and drops other types", (key) => {
     for (const value of [true, false]) {
       writeGlobal({ [key]: value });
@@ -344,7 +344,6 @@ describe("read-only global settings", () => {
         setViewerMarkdown: vi.fn(),
         setOutputTranscript: vi.fn(),
         setWorktreeIsolation: vi.fn(),
-        setWorkflowsEnabled: vi.fn(),
         setMaxSubagentDepth: vi.fn(),
         setFallbackSubagent: vi.fn(),
         setReportUsage: vi.fn(),
@@ -570,7 +569,6 @@ describe("read-only global settings", () => {
         setViewerMarkdown: vi.fn(),
         setOutputTranscript: vi.fn(),
         setWorktreeIsolation: vi.fn(),
-        setWorkflowsEnabled: vi.fn(),
         setMaxSubagentDepth: vi.fn(),
         setFallbackSubagent: vi.fn(),
         setReportUsage: vi.fn(),

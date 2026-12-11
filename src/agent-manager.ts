@@ -25,7 +25,6 @@ import { assignHandle, handleBase } from "./mention.js";
 import { describeModel } from "./model-resolver.js";
 import type { AgentInvocation, AgentRecord, AgentTombstone, IsolationMode, MentionResolution, SubagentType, ThinkingLevel } from "./types.js";
 import { addUsage, type LifetimeUsage } from "./usage.js";
-import type { CompiledSchema } from "./workflow/json-schema.js";
 import { cleanupWorktree, createWorktree, isWorktreeIsolationEnabled, pruneWorktrees, type WorktreeCleanupResult, } from "./worktree.js";
 
 export type OnAgentComplete = (record: AgentRecord) => void;
@@ -106,14 +105,14 @@ function assertValidSpawnCwd(cwd: unknown): asserts cwd is string | undefined | 
  * spawn costs it a turn, which is unbounded when max turns is unlimited.
  */
 function occupiesPoolSlot(
-  record: Pick<AgentRecord, "isBackground" | "parentAgentId" | "workflowId">,
+  record: Pick<AgentRecord, "isBackground" | "parentAgentId">,
 ): boolean {
   return !!record.isBackground && isTopLevelAgent(record);
 }
 
 /**
  * Whether a record is one of the session's own agents, rather than something
- * another agent or a workflow owns.
+ * another agent owns.
  *
  * The single definition behind every user-facing surface — the fleet list, the
  * widget, the `/agents` menus, `@handle` resolution, and the completion events
@@ -121,9 +120,9 @@ function occupiesPoolSlot(
  * it separately would double-count the same work in the places a person reads.
  */
 export function isTopLevelAgent(
-  record: Pick<AgentRecord, "parentAgentId" | "workflowId">,
+  record: Pick<AgentRecord, "parentAgentId">,
 ): boolean {
-  return record.parentAgentId === undefined && record.workflowId === undefined;
+  return record.parentAgentId === undefined;
 }
 
 /**
@@ -141,17 +140,11 @@ export function isTopLevelAgent(
  * behind its own parent is a guaranteed deadlock rather than a possible one.
  * Enforced here rather than at the call site so no caller can reintroduce it.
  *
- * A workflow's children go out through `spawnAndWait` and so are `blocking`
- * too, and are excluded on the same `isTopLevelAgent` test as the background
- * pool: the run already caps how many of its agents run at once, and charging
- * them here as well would let one fan-out queue behind a limit meant for the
- * session's own work.
- *
  * Like the background pool this bounds width at the top level only — a parent's
  * own fan-out is limited by nothing but its turn budget.
  */
 function occupiesForegroundSlot(
-  record: Pick<AgentRecord, "blocking" | "parentAgentId" | "workflowId">,
+  record: Pick<AgentRecord, "blocking" | "parentAgentId">,
 ): boolean {
   return !!record.blocking && isTopLevelAgent(record);
 }
@@ -218,21 +211,6 @@ interface SpawnOptions {
    * defer a detached start behind a queue its caller cannot see or release.
    */
   blocking?: boolean;
-  /**
-   * The workflow run this child belongs to, when a workflow spawned it.
-   *
-   * Ownership, not decoration. A workflow's children are the workflow's — they
-   * report through its card, its notification and its dialog, so they are
-   * filtered out of every top-level surface exactly as nested children are, and
-   * they take no `maxConcurrent` slot: the run has its own concurrency cap, and
-   * counting them twice would let one workflow starve the whole session.
-   */
-  workflowId?: string;
-  /**
-   * Make the child report through a `StructuredOutput` tool built from this
-   * compiled schema. Set only by the workflow host, for `agent({ schema })`.
-   */
-  structuredOutput?: CompiledSchema;
   /** Isolation mode — "worktree" creates a temp git worktree for the agent. */
   isolation?: IsolationMode;
   /**
@@ -250,9 +228,8 @@ interface SpawnOptions {
    *
    * Exists because that removal happens inside the settle path, before
    * `spawnAndWait` resolves: by the time a caller has the finished record, the
-   * directory the child actually wrote in is gone. Anything that must inspect
-   * or verify that tree — a workflow `gate` is the motivating case — has to run
-   * here or it silently inspects the main tree instead.
+   * directory the child actually wrote in is gone. Inspect it here rather
+   * than silently inspecting the main tree instead.
    *
    * Fires only on the normal settle path, and only when a worktree was created.
    * Not on the error path and not on the stop-during-copy guard: those are
@@ -508,9 +485,8 @@ export class AgentManager {
     const record: AgentRecord = {
       id,
       type,
-      // Owned children — nested, or a workflow's — are filtered out of every
-      // top-level surface, so no handle: nothing can address them and they must
-      // not consume a name a top-level sibling could otherwise take.
+      // Nested children can't be addressed by handle; don't reserve a name
+      // a top-level agent could use.
       handle: !isTopLevelAgent(options)
         ? undefined
         // A reclaimed handle is used as-is: it belongs to the conversation this
@@ -543,7 +519,6 @@ export class AgentManager {
       invocation: options.invocation,
       depth: options.depth ?? 1,
       parentAgentId: options.parentAgentId,
-      workflowId: options.workflowId,
       maxSubagentDepth: options.maxSubagentDepth,
       rootSessionId: options.rootSessionId,
     };
@@ -725,8 +700,8 @@ export class AgentManager {
     // The global switch is enforced here as well as at the tool boundary
     // because cross-extension RPC forwards its options unvalidated — a schema
     // that omits the field can't stop a caller that never saw the schema.
-    // Owned children already resolved isolation; undefined means off, not a global fallback.
-    const effectiveIsolation = options.workflowId !== undefined || options.parentAgentId !== undefined
+    // Nested children already resolved isolation; undefined means off, not a global fallback.
+    const effectiveIsolation = options.parentAgentId !== undefined
       ? options.isolation
       : getAgentConfig(type)?.isolation ?? options.isolation;
     let worktreeCwd: string | undefined;
@@ -781,10 +756,8 @@ export class AgentManager {
       isolated: options.isolated,
       inheritContext: options.inheritContext,
       thinkingLevel: options.thinkingLevel,
-      structuredOutput: options.structuredOutput,
       resumeSessionFile: options.resumeSessionFile,
       nested: options.parentAgentId !== undefined,
-      workflow: options.workflowId !== undefined,
       // Worktree wins for the working dir (the agent must run in the copy —
       // which, with a custom cwd, was created from that target). Config stays
       // with the parent project when a caller-supplied cwd is in play; it must
@@ -861,13 +834,8 @@ export class AgentManager {
         options.onSessionCreated?.(session);
       },
     })
-      .then(async ({ responseText, session, aborted, steered, failure, structuredJson, structuredRetried }) => {
+      .then(async ({ responseText, session, aborted, steered, failure }) => {
         this.settleOutcome(record, { text: responseText, aborted, steered, failure });
-        // Kept beside `result`, never inside it: `result` is prose meant for a
-        // reader — it is previewed, transcribed, and appended to below — while
-        // this is a machine-readable payload one caller asked for by schema.
-        record.structuredJson = structuredJson;
-        record.structuredRetried = structuredRetried;
         record.session = session;
 
         this.detachParentAbort(record);
@@ -894,9 +862,6 @@ export class AgentManager {
             // With a caller-supplied cwd the branch lives in THAT repo, not the
             // parent session's — say so, or the orchestrator merges in the wrong repo.
             const repoNote = customCwd !== undefined ? ` in \`${baseCwd}\`` : "";
-            // Appended to the prose only. A structured child's caller parses
-            // `structuredJson`, which stays untouched — but `result` is also
-            // what a human reads, so the note still belongs on it.
             record.result = (record.result ?? "") +
               `\n\n---\nChanges saved to branch \`${wtResult.branch}\`${repoNote}. Merge with: \`git merge ${wtResult.branch}\`${customCwd !== undefined ? ` (run in \`${baseCwd}\`)` : ""}`;
           }
