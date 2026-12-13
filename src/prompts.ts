@@ -3,11 +3,47 @@
  */
 
 import { getCurrentSystemMessage, getSystemMessageText } from "@earendil-works/pi-ai";
-import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
+import type { ExtensionContext, NormalizedBuildSystemPromptOptions } from "@earendil-works/pi-coding-agent";
 import type { AgentConfig, EnvInfo } from "./types.js";
 
 // Pi declares the child's tools separately and builds runtime sections from its own loadout.
-const runtimeSections = new Set(["tools", "skills", "model", "cwd", "session_model", "codemode", "mcp_servers"]);
+const runtimeSections = new Set(["tools", "skills", "model", "cwd", "session_model", "codemode", "mcp_servers", "delegation"]);
+
+const modelGuidance = `# Subagent models
+
+- \`openai-codex/gpt-6-luna\`: focused lookups, extraction, bounded summaries,
+  and mechanical changes with clear checks. Not for architectural decisions
+  or judging semantic compatibility, contract safety, or deletion safety.
+- \`openai-codex/gpt-6.1-terra\` and \`zai/glm-5.3-flash\`: both eligible
+  for routine implementation with clear checks and screenshot-guided UI
+  work. Choose based on task fit. Terra is also an option for bounded
+  document analysis.
+- \`openai-codex/gpt-6.2-sol\` and \`zai/glm-5.4\`: both eligible for complex
+  repository investigation, implementation, and debugging. Choose based
+  on task fit.
+- \`openai-codex/gpt-6.3-astra\`: difficult synthesis across conflicting
+  evidence, or consequential architectural and compatibility judgments
+  that tests alone cannot settle.`;
+
+export function applyDelegationPolicy(
+  options: Pick<NormalizedBuildSystemPromptOptions, "selectedTools" | "hiddenTools" | "sections">,
+  nested: boolean,
+): void {
+  if (!options.selectedTools.includes("Agent") || options.hiddenTools.includes("Agent")) {
+    delete options.sections.delegation;
+    return;
+  }
+
+  const workflow = nested
+    ? "Delegate only to allowed types. Collect background results with get_subagent_result before finishing."
+    : "For broad exploration or research, delegate a focused search to general-purpose or a suitable specialist. Use direct tools for known targets. Background completion is announced; keep working instead of polling or sleeping.";
+
+  options.sections.delegation = `Use Agent for matching specialties, independent parallel tasks or context-heavy work. Don't duplicate delegated work. Verify edits before reporting them.
+${workflow}
+Consider your current model and the alternatives below. Delegate when another model's strengths justify the handoff; keep trivial work inline.
+
+${modelGuidance}`;
+}
 
 export function getParentInstructions(ctx: Pick<ExtensionContext, "getSystemPrompt" | "sessionManager">): string {
   const prompt = ctx.getSystemPrompt();

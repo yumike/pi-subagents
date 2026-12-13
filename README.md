@@ -245,6 +245,8 @@ Group completions render each agent as a separate block. The LLM receives struct
 
 The `general-purpose` agent inherits the parent’s instructions, including project files and custom sections. Pi supplies the child’s own tool declarations, skills, model, working directory and MCP context instead of copying the parent’s runtime sections. If the effective prompt is opaque or differs from the recorded sections, the entire prompt is inherited to avoid losing instructions.
 
+This fork puts delegation guidelines and model recommendations in a separate `<delegation>` section only when `Agent` is visible. Append-mode agents omit the parent's section and receive their own if they can delegate. Nested agents must collect background results before finishing rather than rely on parent notifications. Recommendations in `src/prompts.ts` are advisory; they do not enable models or override model selection.
+
 The built-in agent can be **ejected** (`/agents` → select agent → Eject) to export its definition as a `.md` file, **overridden** with `.pi/agents/general-purpose.md`, or **disabled** per-project with `enabled: false` frontmatter.
 
 ## Custom Agents

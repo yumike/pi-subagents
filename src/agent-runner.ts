@@ -29,7 +29,7 @@ import { DEFAULT_AGENTS } from "./default-agents.js";
 import { detectEnv } from "./env.js";
 import { buildMemoryBlock, buildReadOnlyMemoryBlock } from "./memory.js";
 import { createNestedSubagentTools, getMaxSubagentDepth, type NestedAgentManager } from "./nested-tools.js";
-import { buildAgentPrompt, getParentInstructions, type PromptExtras } from "./prompts.js";
+import { applyDelegationPolicy, buildAgentPrompt, getParentInstructions, type PromptExtras } from "./prompts.js";
 import { preloadSkills } from "./skill-loader.js";
 import type { SubagentType, ThinkingLevel } from "./types.js";
 import type { LifetimeUsage } from "./usage.js";
@@ -756,6 +756,37 @@ export async function runAgent(
           };
         };
 
+  const disallowedSet = agentConfig?.disallowedTools
+    ? new Set(agentConfig.disallowedTools)
+    : undefined;
+
+  // Nested delegation tools (opt-in, ownership-scoped). Empty unless the agent
+  // set `allowed_subagents` and a nestedRuntime was provided — and never when
+  // isolated. Their names collide with EXCLUDED_TOOL_NAMES by design, so the
+  // scoping below re-admits them explicitly (registry deny + active-set narrow).
+  const effectiveMaxDepth = options.nestedRuntime?.maxSubagentDepth ?? getMaxSubagentDepth();
+  // At (or past) the cap this agent can never spawn, so it can never own a child
+  // to fetch from or steer either — inject nothing rather than three tools whose
+  // every call is an error. This is also what makes `maxSubagentDepth` 0/1 mean
+  // "nesting off" instead of "nesting always fails".
+  const nestedRuntime = options.nestedRuntime && options.nestedRuntime.depth < effectiveMaxDepth
+    ? options.nestedRuntime
+    : undefined;
+  const nestedTools = agentConfig?.allowedSubagents && nestedRuntime && !isolated
+    ? createNestedSubagentTools({
+        manager: nestedRuntime.manager,
+        pi: options.pi,
+        parentAgentId: nestedRuntime.parentAgentId,
+        depth: nestedRuntime.depth,
+        maxSubagentDepth: effectiveMaxDepth,
+        allowedSubagents: agentConfig.allowedSubagents,
+        configCwd,
+      })
+    : [];
+  const nestedToolNames = new Set(nestedTools.map(tool => tool.name));
+  const readmitToolNames = new Set([...nestedToolNames].filter(name => !disallowedSet?.has(name)));
+  const canDelegate = readmitToolNames.has(SUBAGENT_TOOL_NAMES.AGENT);
+
   let toolCallScope: ReturnType<typeof installExtensionToolScope> | undefined;
   const settingsManager = SettingsManager.create(configCwd, agentDir, { projectTrusted: ctx.isProjectTrusted() });
   const loader = new DefaultResourceLoader({
@@ -769,10 +800,13 @@ export async function runAgent(
       { name: "tool-search", factory: createToolSearchExtension(), builtin: true, replaceable: true },
       // MCP reads config from its execution cwd; never discover the target's config.
       ...(!separateConfigDir ? [{ name: "mcp", factory: createMcpExtension(), builtin: true, replaceable: true }] : []),
-      ...(!noExtensions ? [{
+      ...(!noExtensions || canDelegate ? [{
         name: TOOL_SCOPE_EXTENSION,
         hidden: true,
-        factory: (pi: ExtensionAPI) => { pi.on("tool_call", event => toolCallScope?.(event)); },
+        factory: (pi: ExtensionAPI) => {
+          if (!noExtensions) pi.on("tool_call", event => toolCallScope?.(event));
+          if (canDelegate) pi.on("before_agent_start", event => applyDelegationPolicy(event.systemPromptOptions, true));
+        },
       }] : []),
     ],
     additionalExtensionPaths,
@@ -871,36 +905,6 @@ export async function runAgent(
 
   // Resolve thinking level: explicit option > agent config > undefined (inherit)
   const thinkingLevel = options.thinkingLevel ?? agentConfig?.thinking;
-
-  const disallowedSet = agentConfig?.disallowedTools
-    ? new Set(agentConfig.disallowedTools)
-    : undefined;
-
-  // Nested delegation tools (opt-in, ownership-scoped). Empty unless the agent
-  // set `allowed_subagents` and a nestedRuntime was provided — and never when
-  // isolated. Their names collide with EXCLUDED_TOOL_NAMES by design, so the
-  // scoping below re-admits them explicitly (registry deny + active-set narrow).
-  const effectiveMaxDepth = options.nestedRuntime?.maxSubagentDepth ?? getMaxSubagentDepth();
-  // At (or past) the cap this agent can never spawn, so it can never own a child
-  // to fetch from or steer either — inject nothing rather than three tools whose
-  // every call is an error. This is also what makes `maxSubagentDepth` 0/1 mean
-  // "nesting off" instead of "nesting always fails".
-  const nestedRuntime = options.nestedRuntime && options.nestedRuntime.depth < effectiveMaxDepth
-    ? options.nestedRuntime
-    : undefined;
-  const nestedTools = agentConfig?.allowedSubagents && nestedRuntime && !isolated
-    ? createNestedSubagentTools({
-        manager: nestedRuntime.manager,
-        pi: options.pi,
-        parentAgentId: nestedRuntime.parentAgentId,
-        depth: nestedRuntime.depth,
-        maxSubagentDepth: effectiveMaxDepth,
-        allowedSubagents: agentConfig.allowedSubagents,
-        configCwd,
-      })
-    : [];
-  const nestedToolNames = new Set(nestedTools.map(tool => tool.name));
-  const readmitToolNames = new Set([...nestedToolNames].filter(name => !disallowedSet?.has(name)));
 
   // ─── Tool scoping ───────────────────────────────────────────────────────
   //

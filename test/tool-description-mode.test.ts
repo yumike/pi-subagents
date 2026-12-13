@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { countTokens } from "gpt-tokenizer/encoding/o200k_base";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import subagentsExtension from "../src/index.js";
+import { applyDelegationPolicy } from "../src/prompts.js";
 import { setWorktreeIsolationEnabled } from "../src/worktree.js";
 
 function makePi() {
@@ -34,6 +35,15 @@ function makePi() {
     handlers,
   };
 }
+
+it.each([
+  { selectedTools: ["read"], hiddenTools: [] },
+  { selectedTools: ["Agent"], hiddenTools: ["Agent"] },
+])("omits delegation policy when Agent is not exposed: %j", (tools) => {
+  const sections = { delegation: "stale", other: "keep" };
+  applyDelegationPolicy({ ...tools, sections }, false);
+  expect(sections).toEqual({ other: "keep" });
+});
 
 describe("compact Agent description", () => {
   let tmpDir: string;
@@ -107,7 +117,9 @@ describe("compact Agent description", () => {
     const tools = setup();
     const agent = tools.get("Agent");
     expect(agent.description).not.toContain("- Explore:");
-    expect(agent.promptGuidelines.join("\n")).not.toContain("e.g. Explore");
+    const sections: Record<string, string> = {};
+    applyDelegationPolicy({ selectedTools: ["Agent"], hiddenTools: [], sections }, false);
+    expect(sections.delegation).not.toContain("Explore");
     for (const name of ["get_subagent_result", "steer_subagent"]) {
       expect(JSON.stringify(tools.get(name).parameters)).not.toContain("`explore");
     }

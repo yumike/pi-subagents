@@ -16,7 +16,7 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { getCurrentTools, type ToolCall, type TranscriptContext } from "@earendil-works/pi-ai";
+import { getCurrentSystemPrompt, getCurrentTools, type ToolCall, type TranscriptContext } from "@earendil-works/pi-ai";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { registerAgents } from "../src/agent-types.js";
 import { loadCustomAgents } from "../src/custom-agents.js";
@@ -188,15 +188,17 @@ describe("PR #164 nested agents through the real print-mode boundary", () => {
     // #164 injects nested tools only while depth < max, so the agent at the cap
     // never sees Agent/get/steer even when it opts in via allowed_subagents.
     const observed = new Map<string, string[]>();
+    const prompts = new Map<string, string>();
     ({ run, cwd } = await runWithAgents(
       {
-        level_one: "allowed_subagents: level_two\n",
-        level_two: "allowed_subagents: level_three\n",
+        level_one: "prompt_mode: append\nextensions: false\nallowed_subagents: level_two\n",
+        level_two: "prompt_mode: append\nallowed_subagents: level_three\n",
         level_three: "",
       },
       (ctx) => {
         const route = userPrompt(ctx);
         observed.set(route, tools(ctx));
+        prompts.set(route, getCurrentSystemPrompt(ctx.messages));
         if (route === "level_three-child") return "UNEXPECTED_LEVEL_THREE";
         if (route === "level_two-child") {
           const nested = nestedToolsIn(tools(ctx));
@@ -233,6 +235,12 @@ describe("PR #164 nested agents through the real print-mode boundary", () => {
     );
     expect(nestedToolsIn(observed.get("level_two-child"))).toEqual([]);
     expect(observed.has("level_three-child")).toBe(false);
+    expect(prompts.get("root-depth")).toContain("Background completion is announced");
+    const nested = prompts.get("level_one-child");
+    expect(nested).toContain("Collect background results");
+    expect(nested).not.toContain("Background completion is announced");
+    expect(nested?.match(/# Subagent models/g)).toHaveLength(1);
+    expect(prompts.get("level_two-child")).not.toMatch(/<delegation>|# Subagent models/);
   });
 
   it("holds a background child while it performs real nested delegation", async () => {
