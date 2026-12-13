@@ -2,7 +2,25 @@
  * prompts.ts — System prompt builder for agents.
  */
 
+import { getCurrentSystemMessage, getSystemMessageText } from "@earendil-works/pi-ai";
+import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { AgentConfig, EnvInfo } from "./types.js";
+
+// Pi declares the child's tools separately and builds runtime sections from its own loadout.
+const runtimeSections = new Set(["tools", "skills", "model", "cwd", "session_model", "codemode", "mcp_servers"]);
+
+export function getParentInstructions(ctx: Pick<ExtensionContext, "getSystemPrompt" | "sessionManager">): string {
+  const prompt = ctx.getSystemPrompt();
+  const projection = ctx.sessionManager?.buildSessionProjection?.();
+  if (!projection) return prompt;
+
+  const current = getCurrentSystemMessage(projection.messages);
+  // A forced prompt or an unsent change can differ from the last recorded sections.
+  if (!current?.sections || getSystemMessageText(current) !== prompt) return prompt;
+
+  const sections = Object.fromEntries(Object.entries(current.sections).filter(([key]) => !runtimeSections.has(key)));
+  return getSystemMessageText({ ...current, sections });
+}
 
 /** Extra sections to inject into the system prompt (memory, skills, etc.). */
 export interface PromptExtras {
@@ -22,17 +40,14 @@ export interface PromptExtras {
  * Build the system prompt for an agent from its config.
  *
  * - "replace" mode: env header + config.systemPrompt (full control, no parent identity)
- * - "append" mode: parent system prompt + sub-agent context + env header + config.systemPrompt
- * - "append" with empty systemPrompt: pure parent clone
+ * - "append" mode: parent instructions + sub-agent context + env header + config.systemPrompt
  *
  * Both modes include an `<active_agent name="${config.name}"/>` tag so downstream
  * extensions (e.g. permission/policy systems) can resolve per-agent policy
  * inside the child session by parsing the system prompt. In replace mode the tag
- * is prepended; in append mode it follows the shared inherited content so the
- * parent prompt forms an identical, cacheable byte prefix with the parent
- * session (the LLM's KV cache can then reuse those tokens across every spawn).
+ * is prepended; in append mode it follows the stable instructions shared by siblings.
  *
- * @param parentSystemPrompt  The parent agent's effective system prompt (for append mode).
+ * @param parentSystemPrompt  Inherited instructions for append mode.
  * @param extras  Optional extra sections to inject (memory, preloaded skills).
  */
 export function buildAgentPrompt(
@@ -92,11 +107,6 @@ You are operating as a sub-agent invoked to handle a specific task.
       ? `\n\n<agent_instructions>\n${config.systemPrompt}\n</agent_instructions>`
       : "";
 
-    // Place shared/stable content first so the LLM's KV cache can reuse the
-    // inherited prefix across all subagent invocations. The parent prompt is
-    // placed verbatim (no wrapper tag) so it forms an identical byte prefix
-    // with the parent session, maximising KV cache hits. The <active_agent>
-    // tag and env block vary per call and are placed after the cached prefix.
     return identity + "\n\n" + bridge + "\n\n" + activeAgentTag + envBlock + worktreeBlock + customSection + extrasSuffix;
   }
 
