@@ -1,6 +1,7 @@
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { countTokens } from "gpt-tokenizer/encoding/o200k_base";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import subagentsExtension from "../src/index.js";
 import { setWorktreeIsolationEnabled } from "../src/worktree.js";
@@ -84,10 +85,19 @@ describe("compact Agent description", () => {
     rmSync(hermeticAgentDir, { recursive: true, force: true });
   });
 
+  it("keeps default model-facing tool definitions within 600 o200k tokens", () => {
+    const tools = setup();
+    let tokens = 0;
+    for (const { name, description, parameters } of tools.values()) {
+      tokens += countTokens(JSON.stringify({ name, description, parameters }));
+    }
+    expect(tokens).toBeLessThanOrEqual(600);
+  });
+
   it("defaults to the compact description with one-line type list", () => {
     const tools = setup();
     const desc: string = tools.get("Agent").description;
-    expect(desc).toContain("Launch an autonomous agent");
+    expect(desc).toContain("self-contained");
     expect(desc).not.toContain("## Usage notes");
     expect(desc).not.toContain("## Writing the prompt");
     expect(desc).toContain("- general-purpose:");
@@ -99,7 +109,7 @@ describe("compact Agent description", () => {
     expect(agent.description).not.toContain("- Explore:");
     expect(agent.promptGuidelines.join("\n")).not.toContain("e.g. Explore");
     for (const name of ["get_subagent_result", "steer_subagent"]) {
-      expect(tools.get(name).parameters.properties.agent_id.description).not.toContain("`explore");
+      expect(JSON.stringify(tools.get(name).parameters)).not.toContain("`explore");
     }
   });
 
@@ -188,12 +198,12 @@ describe("compact Agent description", () => {
 
   it("guides model selection by delegated task rather than parent model", () => {
     const props = setup().get("Agent").parameters.properties;
-    expect(props.model.description).toMatch(/task's complexity, required capabilities, and cost\/latency trade-offs.*not merely the parent's model/);
+    expect(props.model.description).toMatch(/task complexity.*capabilities.*cost.*latency/);
   });
 
   it("guides reasoning independently of parent effort", () => {
     const props = setup().get("Agent").parameters.properties;
-    expect(props.thinking.description).toMatch(/independently of the parent's effort: lower for bounded mechanical work, higher for difficult analysis or verification/);
+    expect(props.thinking.description).toMatch(/lower for mechanical.*higher for analysis/i);
   });
 
   describe("schedulingEnabled gates the schedule parameter", () => {

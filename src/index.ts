@@ -1356,31 +1356,16 @@ export default function (pi: ExtensionAPI) {
   const scheduleParamShape = {
     schedule: Type.Optional(
       Type.String({
-        description:
-          'Opt-in only — fire later instead of now. Omit to run immediately (the default, almost always correct). ' +
-          'Formats: 6-field cron ("0 0 9 * * 1" = 9am Mon), interval ("5m"/"1h"), one-shot ("+10m" or ISO). ' +
-          'Forces run_in_background; incompatible with inherit_context and resume. Returns job ID.',
+        description: "Later: 6-field cron, interval (5m), once (+10m/ISO). Background only; no resume or inherit_context. Returns job ID.",
       }),
     ),
   };
   const scheduleParam: Partial<typeof scheduleParamShape> =
     isSchedulingEnabled() ? scheduleParamShape : {};
 
-  const isolationCompactGuideline = isWorktreeIsolationEnabled()
-    ? `\n- isolation: "worktree" gives the agent its own git worktree (removed on completion); changes land on a branch named in the result.`
-    : "";
-
-  const compactAgentToolDescription = `Launch an autonomous agent for complex, multi-step tasks. Agent types:
-${buildCompactTypeListText()}
-
-Custom agents: .pi/agents/<name>.md (project) or ${getAgentDir()}/agents/<name>.md (global).
-
-Notes:
-- description: 3-5 words (shown in UI). Prompts must be self-contained — the agent has not seen this conversation.
-- Parallel work: one message, multiple Agent calls — they run concurrently.
-- Subagents run in the background by default; you'll be notified when one completes. Pass run_in_background: false only when your very next action depends on the result and nothing else could usefully happen while it runs. Never fabricate or predict a pending agent's results — if the user asks before the notification arrives, say it's still running.
-- The result is not shown to the user — summarize it for them. Verify an agent's claimed code changes before reporting work done.
-- resume continues a previous agent by ID; steer_subagent messages a running one.${isolationCompactGuideline}`;
+  const compactAgentToolDescription = `Delegate a self-contained task. Calls in one message run concurrently. Verify edits and summarize results. Agent-file pins override arguments.
+${isWorktreeIsolationEnabled() ? 'With isolation: "worktree", changes stay on the reported branch.\n' : ""}Types (.pi/agents/ or global):
+${buildCompactTypeListText()}`;
 
   // Held rather than registered inline: the mention clone reuses this exact
   // definition, so the agent it starts is an ordinary top-level spawn instead
@@ -1397,58 +1382,38 @@ Notes:
       "Trust but verify: an agent's summary describes intent, not outcome. When an agent writes or edits code, check the actual changes before reporting work as done.",
     ],
     parameters: Type.Object({
-      prompt: Type.String({
-        description: "The task for the agent to perform.",
-      }),
-      description: Type.String({
-        description: "A short (3-5 word) description of the task (shown in UI).",
-      }),
-      name: Type.Optional(
-        Type.String({
-          description:
-            'Optional memorable name for this agent, e.g. "auth-audit", so it can be addressed as `@name` at the prompt and by steer_subagent / get_subagent_result. Letters, digits, `_` and `-`. Worth setting when several agents of the same type run at once; omit for one-off work. The agent stays reachable by its type either way.',
-        }),
-      ),
-      subagent_type: Type.String({
-        description: `The type of specialized agent to use. Available types: ${getAvailableTypes().join(", ")}. Custom agents from .pi/agents/*.md (project) or ${getAgentDir()}/agents/*.md (global) are also available.`,
-      }),
+      prompt: Type.String(),
+      description: Type.String({ description: "UI label, 3-5 words." }),
+      name: Type.Optional(Type.String({ description: "Handle: letters, digits, _ or -." })),
+      subagent_type: Type.String(),
       model: Type.Optional(
         Type.String({
-          description:
-            'Model for this delegated task. Choose based on the task\'s complexity, required capabilities, and cost/latency trade-offs — not merely the parent\'s model. Accepts "provider/modelId" or a fuzzy name. If omitted, inherits the configured agent model or the parent\'s model. Agent-file model pins take precedence.',
+          description: "provider/modelId or fuzzy name. Balance task complexity, capabilities, cost and latency. Defaults to parent.",
         }),
       ),
       thinking: Type.Optional(
         Type.String({
-          description: `Thinking level: ${THINKING_LEVELS.join(", ")}. Reasoning effort for this delegated task. Choose independently of the parent's effort: lower for bounded mechanical work, higher for difficult analysis or verification. If omitted, inherits the agent's configured effort or the parent's. Agent-file thinking pins take precedence.`,
+          description: `${THINKING_LEVELS.join(", ")}. Lower for mechanical tasks, higher for analysis. Defaults to parent.`,
         }),
       ),
       max_turns: Type.Optional(
         Type.Number({
-          description: "Maximum number of agentic turns per run, including each resume. Frontmatter takes precedence; 0 means unlimited. Omit to inherit the configured or stored budget.",
+          description: "Per run, including resumes. 0 unlimited; defaults to configured or stored limit.",
           minimum: 0,
         }),
       ),
       run_in_background: Type.Optional(
         Type.Boolean({
-          description: "Defaults to true — the agent runs detached, returning its ID immediately, and you are notified on completion. Set false only when your very next action depends on the result; the call then blocks and returns the agent's full output inline.",
+          description: `Default ${getBackgroundByDefault()}. True returns ID and notifies on completion. Never guess results. False blocks for immediate dependencies.`,
         }),
       ),
       resume: Type.Optional(
         Type.String({
-          description: "Optional agent ID to resume from. Continues from previous context. Resumes detached like any other spawn; pass run_in_background: false to block and get the result inline. Each resume gets a fresh max_turns budget, governed by the existing agent's type, not subagent_type. An agent can only be resumed once its current run has finished — use steer_subagent to reach one mid-run.",
+          description: "Finished agent ID; retains context and type. Use steer_subagent mid-run.",
         }),
       ),
-      isolated: Type.Optional(
-        Type.Boolean({
-          description: "If true, agent gets no extension/MCP tools — only built-in tools.",
-        }),
-      ),
-      inherit_context: Type.Optional(
-        Type.Boolean({
-          description: "If true, fork parent conversation into the agent. Default: false (fresh context).",
-        }),
-      ),
+      isolated: Type.Optional(Type.Boolean({ description: "Built-in tools only." })),
+      inherit_context: Type.Optional(Type.Boolean({ description: "Fork parent conversation (default false)." })),
       ...isolationParam(isWorktreeIsolationEnabled()),
       ...scheduleParam,
     }),
@@ -2149,23 +2114,12 @@ Notes:
   registerToolReportingUsage(defineTool({
     name: SUBAGENT_TOOL_NAMES.GET_RESULT,
     label: "Get Agent Result",
-    description:
-      "Check status and retrieve a background agent's full result — its completion notification carries only a preview. Use the agent ID returned by Agent.",
+    description: "Get status or full result beyond notification preview by ID or handle (name/type).",
     promptSnippet: "Check status and retrieve results from a background agent",
     parameters: Type.Object({
-      agent_id: Type.String({
-        description: "The agent ID to check. The agent's handle also works — its `name` if you gave it one, otherwise its type (`general-purpose`, `general-purpose-2`).",
-      }),
-      wait: Type.Optional(
-        Type.Boolean({
-          description: "If true, wait for the agent to complete before returning. Default: false.",
-        }),
-      ),
-      verbose: Type.Optional(
-        Type.Boolean({
-          description: "If true, include the agent's full conversation (messages + tool calls). Default: false.",
-        }),
-      ),
+      agent_id: Type.String(),
+      wait: Type.Optional(Type.Boolean({ description: "Block until done (default false)." })),
+      verbose: Type.Optional(Type.Boolean({ description: "Include conversation and tool calls (default false)." })),
     }),
     execute: async (_toolCallId, params, signal, _onUpdate, _ctx) => {
       const record = resolveAgentRef(params.agent_id);
@@ -2238,17 +2192,11 @@ Notes:
   registerToolReportingUsage(defineTool({
     name: SUBAGENT_TOOL_NAMES.STEER,
     label: "Steer Agent",
-    description:
-      "Send a steering message to a running agent. The message will interrupt the agent after its current tool execution " +
-      "and be injected into its conversation, allowing you to redirect its work mid-run. Only works on running agents.",
+    description: "Redirect running agent by ID or handle (name/type) with user input after current tool call.",
     promptSnippet: "Send a steering message to redirect a running background agent",
     parameters: Type.Object({
-      agent_id: Type.String({
-        description: "The agent ID to steer (must be currently running). The agent's handle also works — its `name` if you gave it one, otherwise its type (`general-purpose`, `general-purpose-2`).",
-      }),
-      message: Type.String({
-        description: "The steering message to send. This will appear as a user message in the agent's conversation.",
-      }),
+      agent_id: Type.String(),
+      message: Type.String(),
     }),
     execute: async (_toolCallId, params, _signal, _onUpdate, _ctx) => {
       const record = resolveAgentRef(params.agent_id);

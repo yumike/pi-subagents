@@ -55,6 +55,7 @@
     "@sinclair/typebox": "^0.34.49",
     "@types/node": "^25.5.0",
     "@vitest/coverage-istanbul": "^4.1.10",
+    "gpt-tokenizer": "^4.1.2",
     "typescript": "^6.0.0",
     "vitest": "^4.0.18"
   },
