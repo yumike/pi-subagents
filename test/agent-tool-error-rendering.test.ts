@@ -36,12 +36,12 @@ function render(tool: any, result: any): string {
 describe("Agent tool invocation error rendering", () => {
   it("shows a Pi tool error instead of structured terminal status", () => {
     const output = render(agentTool(), {
-      content: [{ type: "text", text: 'Cannot run with isolation: "worktree" — Git probe failed.' }],
+      content: [{ type: "text", text: "Agent session failed to start." }],
       isError: true,
       details: { status: "aborted" },
     });
 
-    expect(output).toContain('Cannot run with isolation: "worktree" — Git probe failed.');
+    expect(output).toContain("Agent session failed to start.");
     expect(output).not.toContain("Aborted (max turns exceeded)");
   });
 

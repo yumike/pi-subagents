@@ -20,12 +20,11 @@ import { isAbsolute } from "node:path";
 import type { Model } from "@earendil-works/pi-ai";
 import type { AgentSession, ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { resumeAgent, runAgent, type ToolActivity } from "./agent-runner.js";
-import { getAgentConfig } from "./agent-types.js";
+import { assertNoWorktree } from "./invocation-config.js";
 import { assignHandle, handleBase } from "./mention.js";
 import { describeModel } from "./model-resolver.js";
-import type { AgentInvocation, AgentRecord, AgentTombstone, IsolationMode, MentionResolution, SubagentType, ThinkingLevel } from "./types.js";
+import type { AgentInvocation, AgentRecord, AgentTombstone, MentionResolution, SubagentType, ThinkingLevel } from "./types.js";
 import { addUsage, type LifetimeUsage } from "./usage.js";
-import { cleanupWorktree, createWorktree, isWorktreeIsolationEnabled, pruneWorktrees, type WorktreeCleanupResult, } from "./worktree.js";
 
 export type OnAgentComplete = (record: AgentRecord) => void;
 export type OnAgentStart = (record: AgentRecord) => void;
@@ -211,32 +210,13 @@ interface SpawnOptions {
    * defer a detached start behind a queue its caller cannot see or release.
    */
   blocking?: boolean;
-  /** Isolation mode — "worktree" creates a temp git worktree for the agent. */
-  isolation?: IsolationMode;
   /**
    * Working directory for the agent (absolute path). Default: parent session
    * cwd. The agent's tools operate here, but .pi config (extensions, skills,
    * settings, memory) still loads from the parent session's project — the
-   * target directory's `.pi` extensions never execute. With isolation:
-   * "worktree", the worktree is created FROM this directory and the result
-   * branch lands in that repo.
+   * target directory's `.pi` extensions never execute.
    */
   cwd?: string;
-  /**
-   * Last chance to look at an isolated agent's worktree, awaited immediately
-   * before it is committed to a branch and removed.
-   *
-   * Exists because that removal happens inside the settle path, before
-   * `spawnAndWait` resolves: by the time a caller has the finished record, the
-   * directory the child actually wrote in is gone. Inspect it here rather
-   * than silently inspecting the main tree instead.
-   *
-   * Fires only on the normal settle path, and only when a worktree was created.
-   * Not on the error path and not on the stop-during-copy guard: those are
-   * already failing, and delaying cleanup there would leak a copy for no gain.
-   * A rejection is swallowed — the hook can never keep the worktree alive.
-   */
-  onBeforeWorktreeCleanup?: (worktreePath: string) => Promise<void>;
   /** Resolved invocation snapshot captured for UI display. */
   invocation?: AgentInvocation;
   /** Parent abort signal — when aborted, the subagent is also stopped. */
@@ -351,20 +331,6 @@ export class AgentManager {
   private onUsage?: OnAgentUsage;
   private maxConcurrent: number;
   private maxConcurrentForeground = DEFAULT_MAX_CONCURRENT_FOREGROUND;
-  /** Base repos worktrees were created from — so dispose() can prune them all,
-   *  not just the parent repo (caller-supplied cwd can target other repos). */
-  private worktreeRepos = new Set<string>();
-
-  /**
-   * Startup phases, keyed by agent id. `spawn()` still returns synchronously,
-   * but an agent using worktree isolation is not running yet when it does —
-   * copying the repo is an awaited git call. This is what `awaitStartup` hands
-   * callers that must fail their tool call on a startup failure, and what
-   * `waitForAll` waits on while a record is "running" with no `promise` yet.
-   * Entries are dropped once the run is underway, and kept (rejected) after a
-   * startup failure so a late `awaitStartup` still sees it.
-   */
-  private startups = new Map<string, Promise<void>>();
 
   /**
    * Evicted agents that can still be reached by name, keyed by handle. Outlives
@@ -380,15 +346,10 @@ export class AgentManager {
    * so neither can head-of-line-block the other, and every removal path
    * (`abort`, `abortAll`, `dispose`) stays a single filter.
    *
-   * `release` wakes a caller blocked in `spawnAndWait`, and is fired once the
-   * entry's `start` has SETTLED rather than at drain time: startup is async
-   * now, so releasing earlier would wake the caller before `record.promise`
-   * exists and it would read a still-starting agent as one that never ran.
-   * Removing an entry from this array MUST release it — a queued record has no
-   * promise to await, and pi has no tool-execution timeout to bail the caller
-   * out.
+   * Every removal must release the entry, whether it starts, fails, or is
+   * cancelled: a caller blocked in `spawnAndWait` would otherwise wait forever.
    */
-  private queue: { id: string; pool: Pool; start: () => Promise<void>; release: () => void }[] = [];
+  private queue: { id: string; pool: Pool; start: () => void; release: () => void }[] = [];
   /** Number of currently running background agents. */
   private runningBackground = 0;
   /** Number of currently running foreground (blocking) agents. */
@@ -462,11 +423,6 @@ export class AgentManager {
   /**
    * Spawn an agent and return its ID immediately (for background use).
    * If the concurrency limit is reached, the agent is queued.
-   *
-   * The id comes back synchronously, but with `isolation: "worktree"` the agent
-   * is not running yet when it does — the repo copy is an awaited git call.
-   * Callers that must fail a tool call on a startup failure await
-   * `awaitStartup(id)`; everyone else sees it on the record (status "error").
    */
   spawn(
     pi: ExtensionAPI,
@@ -478,6 +434,7 @@ export class AgentManager {
     // Validate before the queue branch — a queued spawn should fail at the
     // call, not minutes later at drain. Throw (not warn): programmatic callers
     // can fix and retry; the RPC layer converts throws into error envelopes.
+    assertNoWorktree(options);
     assertValidSpawnCwd(options.cwd);
 
     const id = randomUUID().slice(0, 17);
@@ -546,14 +503,21 @@ export class AgentManager {
       this.queue.push({
         id,
         pool,
-        start: () => this.launch(id, record, args, pool),
+        start: () => this.startAgent(id, record, args),
         release: () => release(),
       });
       options.onQueued?.(id, this.queue.filter(e => e.pool === pool).length - 1);
       return id;
     }
 
-    this.launch(id, record, args, undefined);
+    try {
+      this.startAgent(id, record, args);
+    } catch (err) {
+      this.detachParentAbort(record);
+      this.agents.delete(id);
+      this.drainQueue();
+      throw err;
+    }
     return id;
   }
 
@@ -601,153 +565,44 @@ export class AgentManager {
     record.detachParentAbort = undefined;
   }
 
-  /**
-   * Kick off an agent's startup and register it under `startups`. The returned
-   * promise never rejects — the failure is delivered through `awaitStartup`,
-   * and to the record.
-   *
-   * @param queuedPool - The pool this start was QUEUED on, or undefined for an
-   *   immediate start. A queue drain can be minutes after `spawn()` returned,
-   *   and nobody is awaiting `awaitStartup` by then, so a failure has to live
-   *   on the record as status "error" — what drainQueue did when the throw was
-   *   still synchronous. An immediate start instead drops the record, exactly
-   *   as the throw out of `spawn()` did: no orphan in `listAgents()`, and the
-   *   handle goes back.
-   */
-  private launch(id: string, record: AgentRecord, args: SpawnArgs, queuedPool: Pool | undefined): Promise<void> {
-    const startup = this.startAgent(id, record, args).then(
-      () => { this.startups.delete(id); },
-      (err) => {
-        this.detachParentAbort(record);
-        this.startups.delete(id);
-        if (queuedPool !== undefined) {
-          // Mirrors settleRun: an inline caller gets this failure as a throw
-          // out of spawnAndWait, so an unconsumed record would ALSO nudge the
-          // session about it — the same failure reported twice.
-          if (queuedPool === "foreground") record.resultConsumed = true;
-          record.status = "error";
-          record.error = err instanceof Error ? err.message : String(err);
-          record.completedAt = Date.now();
-          this.onComplete?.(record);
-        } else {
-          this.agents.delete(id);
-        }
-        // The agent never kept its slot (startAgent gives it back on failure),
-        // so anything queued behind it can go now.
-        this.drainQueue();
-        throw err;
-      },
-    );
-    this.startups.set(id, startup);
-    // Nothing is obliged to await `startups` — swallow the rejection once here
-    // so an unawaited startup can't take the process down, and hand callers
-    // (drainQueue) that swallowed promise.
-    return startup.catch(() => {});
-  }
-
-  /**
-   * Resolves once the agent is actually running, and rejects with the startup
-   * failure (strict worktree isolation) that `spawn()` used to throw before the
-   * repo copy became async. Resolves immediately for an agent that is already
-   * running, still queued, or unknown — so callers can await it unconditionally.
-   *
-   * Call it in the same tick as the `spawn()` it belongs to: a failed startup
-   * takes its record (and this entry) with it, exactly as the throw did.
-   */
-  awaitStartup(id: string): Promise<void> {
-    return this.startups.get(id) ?? Promise.resolve();
-  }
-
   /** Actually start an agent (called immediately or from queue drain). */
-  private async startAgent(
-    id: string,
-    record: AgentRecord,
-    { pi, ctx, type, prompt, options }: SpawnArgs,
-  ) {
+  private startAgent(id: string, record: AgentRecord, args: SpawnArgs): void {
     // Re-validate a caller-supplied cwd: queued spawns can start minutes after
     // spawn()'s check, and the directory may be gone by then (TOCTOU). Same
     // curated errors; drainQueue parks a throw on the record as an error.
-    assertValidSpawnCwd(options.cwd);
-    // Single resolution point for the caller-supplied cwd — the worktree base
-    // repo and both cleanup calls below MUST agree on this value forever.
-    const customCwd = options.cwd ?? undefined; // null (RPC "unset") → undefined
-    const baseCwd = customCwd ?? ctx.cwd;
+    assertValidSpawnCwd(args.options.cwd);
 
-    // Take the running state — and with it the concurrency slot — BEFORE the
-    // first await. Creating a worktree is an awaited git call, and drainQueue
-    // reads the pool counters synchronously in a loop: incrementing after the
-    // await would let it start every queued agent at once while the first is
-    // still copying its repo. Claiming "running" here also keeps abort() and
-    // abortAll() able to reach an agent whose worktree is still being created.
-    //
-    // Carry the charged pool through settlement: the manager's limit setters
-    // can change it mid-run, so recomputing could underflow or leak a slot.
-    // Startup exits never reach `settleRun` and hand the slot back themselves.
+    // Charge before calling any start hooks, and carry the charged pool through
+    // settlement: the manager's limit setters can change it mid-run.
     const pool = this.poolFor(record);
-    const releaseSlot = () => {
-      if (pool === "background") this.runningBackground--;
-      else if (pool === "foreground") this.runningForeground--;
-    };
     record.status = "running";
     record.startedAt = Date.now();
     record.startGate = undefined;
     if (pool === "background") this.runningBackground++;
     else if (pool === "foreground") this.runningForeground++;
 
-    // Worktree isolation: try to create a temporary git worktree. Strict —
-    // fail loud if not possible (no silent fallback to main tree). Done BEFORE
-    // the run is kicked off so a failure doesn't leave a half-running agent.
-    // The global switch is enforced here as well as at the tool boundary
-    // because cross-extension RPC forwards its options unvalidated — a schema
-    // that omits the field can't stop a caller that never saw the schema.
-    // Nested children already resolved isolation; undefined means off, not a global fallback.
-    const effectiveIsolation = options.parentAgentId !== undefined
-      ? options.isolation
-      : getAgentConfig(type)?.isolation ?? options.isolation;
-    let worktreeCwd: string | undefined;
-    if (effectiveIsolation === "worktree" && isWorktreeIsolationEnabled()) {
-      const wt = await createWorktree(pi, baseCwd, id);
-      if (!wt) {
-        releaseSlot();
-        throw new Error(
-          'Cannot run with isolation: "worktree" — not a git repo, no commits yet, or `git worktree add` failed. ' +
-          'Initialize git and commit at least once, or omit `isolation`.',
-        );
+    try {
+      this.startRun(id, record, args, pool);
+    } catch (err) {
+      // Once the run has a promise, its settle path owns the slot.
+      if (!record.promise) {
+        if (pool === "background") this.runningBackground--;
+        else if (pool === "foreground") this.runningForeground--;
       }
-      record.worktree = wt;
-      record.invocation ??= {};
-      record.invocation.isolation = "worktree";
-      // workPath preserves subdirectory scoping for caller-supplied cwds: a
-      // cwd deep in a monorepo maps to the same subdir inside the copy, not
-      // the copied repo's root. Plain worktree spawns keep the historical
-      // behavior (agent at the copy's root) — moving them to workPath would
-      // also move .pi config discovery when the parent session sits in a repo
-      // subdirectory, silently dropping extensions/skills.
-      worktreeCwd = customCwd !== undefined ? wt.workPath : wt.path;
-      this.worktreeRepos.add(baseCwd);
-
-      // No longer "running" means a stop landed while the copy was being made
-      // (abort(), abortAll()) — a window that did not exist when creation was
-      // synchronous. The record is already terminal, so launching the run would
-      // burn tokens on work nobody is waiting for: discard the fresh (and by
-      // definition unchanged) worktree instead.
-      if (record.status !== "running") {
-        this.detachParentAbort(record);
-        releaseSlot();
-        this.recordWorktreeCleanup(record, await cleanupWorktree(pi, baseCwd, wt, options.description));
-        if (record.worktreeResult?.error) {
-          if (!record.isBackground) record.resultConsumed = true;
-          try { this.onComplete?.(record); } catch { /* ignore completion side-effect errors */ }
-        }
-        this.drainQueue();
-        return;
-      }
+      throw err;
     }
+  }
 
+  private startRun(
+    id: string,
+    record: AgentRecord,
+    { pi, ctx, type, prompt, options }: SpawnArgs,
+    pool: Pool | undefined,
+  ): void {
     this.onStart?.(record);
-
     this.armParentAbort(record, options.signal);
 
+    const customCwd = options.cwd ?? undefined; // null (RPC "unset") → undefined
     const promise = runAgent(ctx, type, prompt, {
       pi,
       agentId: id,
@@ -758,15 +613,7 @@ export class AgentManager {
       thinkingLevel: options.thinkingLevel,
       resumeSessionFile: options.resumeSessionFile,
       nested: options.parentAgentId !== undefined,
-      // Worktree wins for the working dir (the agent must run in the copy —
-      // which, with a custom cwd, was created from that target). Config stays
-      // with the parent project when a caller-supplied cwd is in play; it must
-      // stay undefined otherwise so plain worktree runs keep resolving config
-      // (incl. relative extension paths and memory) inside the worktree copy.
-      cwd: worktreeCwd ?? customCwd,
-      // Set iff a worktree was created (see above) — names the directory the
-      // copy came from, so the prompt can tell the agent not to work there.
-      worktreeBase: worktreeCwd ? baseCwd : undefined,
+      cwd: customCwd,
       configCwd: options.configCwd ?? (customCwd !== undefined ? ctx.cwd : undefined),
       signal: record.abortController!.signal,
       onToolActivity: (activity) => {
@@ -834,7 +681,7 @@ export class AgentManager {
         options.onSessionCreated?.(session);
       },
     })
-      .then(async ({ responseText, session, aborted, steered, failure }) => {
+      .then(({ responseText, session, aborted, steered, failure }) => {
         this.settleOutcome(record, { text: responseText, aborted, steered, failure });
         record.session = session;
 
@@ -846,33 +693,12 @@ export class AgentManager {
           record.outputCleanup = undefined;
         }
 
-        // Clean up worktree if used
-        if (record.worktree) {
-          // The one moment the child's tree still exists and the child is done
-          // writing to it. try/catch, not decoration: a hook that throws must
-          // not leave the worktree behind.
-          if (options.onBeforeWorktreeCleanup) {
-            try {
-              await options.onBeforeWorktreeCleanup(record.worktree.path);
-            } catch { /* ignore — never block cleanup */ }
-          }
-          const wtResult = await cleanupWorktree(pi, baseCwd, record.worktree, options.description);
-          this.recordWorktreeCleanup(record, wtResult);
-          if (!wtResult.error && wtResult.hasChanges && wtResult.branch) {
-            // With a caller-supplied cwd the branch lives in THAT repo, not the
-            // parent session's — say so, or the orchestrator merges in the wrong repo.
-            const repoNote = customCwd !== undefined ? ` in \`${baseCwd}\`` : "";
-            record.result = (record.result ?? "") +
-              `\n\n---\nChanges saved to branch \`${wtResult.branch}\`${repoNote}. Merge with: \`git merge ${wtResult.branch}\`${customCwd !== undefined ? ` (run in \`${baseCwd}\`)` : ""}`;
-          }
-        }
-
         this.abortOwnedChildren(id);
 
         this.settleRun(record, true, pool);
         return responseText;
       })
-      .catch(async (err) => {
+      .catch((err) => {
         // Don't overwrite status if externally stopped via abort()
         if (record.status !== "stopped") {
           record.status = "error";
@@ -886,14 +712,6 @@ export class AgentManager {
         if (record.outputCleanup) {
           try { record.outputCleanup(); } catch { /* ignore */ }
           record.outputCleanup = undefined;
-        }
-
-        // Best-effort worktree cleanup on error
-        if (record.worktree) {
-          try {
-            const wtResult = await cleanupWorktree(pi, baseCwd, record.worktree, options.description);
-            this.recordWorktreeCleanup(record, wtResult);
-          } catch { /* ignore cleanup errors */ }
         }
 
         this.abortOwnedChildren(id);
@@ -912,25 +730,12 @@ export class AgentManager {
     options.onSpawned?.(id);
   }
 
-  private recordWorktreeCleanup(record: AgentRecord, result: WorktreeCleanupResult): void {
-    record.worktreeResult = result;
-    if (!result.error) return;
-
-    const path = result.path ?? record.worktree!.path;
-    const branchNote = result.branch ? ` Branch: \`${result.branch}\`.` : "";
-    const note = `Worktree cleanup failed: ${result.error}. Worktree retained at \`${path}\`.${branchNote} Inspect and recover the work there before removing it.`;
-    // Cleanup failure does not change the task outcome; error readers need the recovery note too.
-    record.result = (record.result ?? "") + `\n\n---\n${note}`;
-    if (record.error) record.error += `\n\n${note}`;
-  }
-
   /**
    * The shared tail of both settle paths: release whatever pool slot the run
    * held, notify, and let the queue drain into the freed slot.
    *
-   * The decrement lives HERE and nowhere else. `abort()` on a running record
-   * only fires its controller and leaves the run to settle normally, so
-   * decrementing there too would double-free — permanently lifting the limit.
+   * `abort()` leaves the slot to the run's settle path so it cannot be freed
+   * twice.
    *
    * Foreground agents fire `onComplete` for lifecycle symmetry, with
    * `resultConsumed` set so the callback skips notifications the inline result
@@ -991,15 +796,20 @@ export class AgentManager {
       // Stale entries (aborted while queued) are not started — but are still
       // released, since nothing else will.
       if (!record || record.status !== "queued") { next.release(); continue; }
-      // Detached, and never rejects: a late failure (e.g. strict worktree
-      // isolation) lands on the record inside `launch`, exactly as the
-      // synchronous throw did here before, and draining continues either way.
-      //
-      // The release waits for that startup to SETTLE rather than firing here.
-      // Startup is async now, so a release at drain time would wake a blocked
-      // `spawnAndWait` while `record.promise` was still undefined, and it would
-      // read a perfectly healthy agent as one that never ran.
-      void next.start().then(() => next.release(), () => next.release());
+      try {
+        next.start();
+      } catch (err) {
+        this.detachParentAbort(record);
+        // Inline callers see the failure as a throw from spawnAndWait.
+        if (next.pool === "foreground") record.resultConsumed = true;
+        record.status = "error";
+        record.error = err instanceof Error ? err.message : String(err);
+        record.completedAt = Date.now();
+        try { this.onComplete?.(record); } catch { /* ignore completion side-effect errors */ }
+      } finally {
+        record.startGate = undefined;
+        next.release();
+      }
     }
   }
 
@@ -1038,8 +848,7 @@ export class AgentManager {
     // `blocking` is what maxConcurrentForeground bounds, and this is its only
     // source. onSpawned rides on the options rather than on a field of this
     // manager: a queued spawn starts at drain time, long after any install/
-    // restore pair around this call would have put the field back — and it now
-    // fires after an await (worktree creation) even on the immediate path.
+    // restore pair around this call would have put the field back.
     const id = this.spawn(pi, ctx, type, prompt, {
       ...options,
       isBackground: false,
@@ -1054,24 +863,10 @@ export class AgentManager {
     // tool `execute` and take down pi's whole Promise.all tool batch.
     if (record.status === "queued") await record.startGate;
 
-    // The run promise only exists once startup is past its awaited repo copy —
-    // without this the call would return before the agent had started at all.
-    // A startup failure (strict worktree isolation) rejects here, which is what
-    // the immediate path owes its caller: pi only marks a tool result failed
-    // when `execute` throws. A queued spawn's failure landed on the record
-    // instead (nobody was awaiting `startups` at drain time) and is rethrown
-    // below, so the contract is the same either way.
-    await this.awaitStartup(id);
-
-    // undefined when it was aborted while queued, or stopped mid-copy, and so
-    // never ran — the record is already terminal with a completedAt, which is
-    // what the caller renders.
     if (record.promise) await record.promise;
 
-    // A record that ended "error" without ever getting a promise never ran: the
-    // same startup failure spawn() rethrows on the immediate path (#179). Keep
-    // one contract rather than letting queue pressure decide whether a strict
-    // worktree failure throws or returns as a result.
+    // A queued launch can fail before it creates a run promise. Surface that
+    // failure just like an immediate startup failure.
     if (record.promise === undefined && record.status === "error") {
       throw new Error(record.error ?? "Agent failed to start");
     }
@@ -1109,23 +904,11 @@ export class AgentManager {
       const start = () => this.startResume(id, record, prompt, signal, options);
       if (occupiesPoolSlot(record) && !this.poolHasRoom("background")) {
         // At the concurrency limit — queue it, drains when a slot frees. A
-        // detached resume has no inline caller, hence nothing to release. The
-        // queue is shared with spawns, whose startup is async, so entries are
-        // promise-shaped even though a resume starts synchronously; failures
-        // land on the record here, since drainQueue no longer catches.
+        // detached resume has no inline caller, hence nothing to release.
         this.queue.push({
           id,
           pool: "background",
-          start: async () => {
-            try {
-              start();
-            } catch (err) {
-              record.status = "error";
-              record.error = err instanceof Error ? err.message : String(err);
-              record.completedAt = Date.now();
-              this.onComplete?.(record);
-            }
-          },
+          start,
           release: () => {},
         });
       } else {
@@ -1410,9 +1193,6 @@ export class AgentManager {
     // nothing can observe a session that is half torn down.
     record.session = undefined;
     this.agents.delete(id);
-    // A failed startup keeps its (rejected) entry so a late awaitStartup still
-    // sees it; drop it with the record so the map can't grow unbounded.
-    this.startups.delete(id);
     // Fire-and-forget is right here and only here: this runs from the 60s cleanup timer
     // and from `clearCompleted()` on session boundaries, with the process staying alive,
     // so handlers get their full window. The quit path awaits instead — see dispose().
@@ -1517,10 +1297,6 @@ export class AgentManager {
       const pending: Promise<unknown>[] = [];
       for (const record of this.agents.values()) {
         if (record.status !== "running" && record.status !== "queued") continue;
-        // An agent whose worktree is still being created is "running" with no
-        // `promise` yet — without its startup the wait would return too early.
-        const startup = this.startups.get(record.id);
-        if (startup) pending.push(startup);
         if (record.promise) pending.push(record.promise);
       }
       if (pending.length === 0) break;
@@ -1528,12 +1304,7 @@ export class AgentManager {
     }
   }
 
-  /**
-   * @param pi - Needed to run `git worktree prune`, which is async now and so
-   *   cannot be reached through a stored spawn argument at shutdown. Omitting
-   *   it (tests, teardown of a manager that never spawned) skips the prune.
-   */
-  async dispose(pi?: ExtensionAPI): Promise<void> {
+  async dispose(): Promise<void> {
     clearInterval(this.cleanupInterval);
     // Clear queue — via dequeue, so anyone blocked in spawnAndWait is woken
     // rather than left awaiting a gate nothing will ever resolve.
@@ -1543,18 +1314,6 @@ export class AgentManager {
       return record.session;
     });
     this.agents.clear();
-    this.startups.clear();
-    if (pi) {
-      // Prune any orphaned git worktrees (crash recovery). Detached: dispose runs
-      // on the shutdown path, which cannot wait for git. Started before the awaited
-      // shutdown below rather than after it, so the git calls have that window to
-      // finish in instead of racing the process exit that follows.
-      const prune = (repo: string) => { pruneWorktrees(pi, repo).catch(() => {}); };
-      prune(process.cwd());
-      // Also prune repos that caller-supplied cwds created worktrees in — a clean
-      // exit with in-flight agents would otherwise leave stale registrations there.
-      for (const repo of this.worktreeRepos) prune(repo);
-    }
     // Awaited, unlike the eviction path: pi awaits this extension's `session_shutdown`
     // handler and the process exits right after it returns, so anything left unawaited
     // here never runs at all. Bounded — each call carries its own ceiling, concurrently.

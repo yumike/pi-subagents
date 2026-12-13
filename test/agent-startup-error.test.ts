@@ -1,6 +1,6 @@
 /**
- * agent-startup-error.test.ts — a spawn that never starts must fail the tool
- * call, not return a message (#179).
+ * A removed worktree request must fail the tool call rather than start
+ * an agent in the parent checkout or return a successful tool result.
  *
  * The assertion is `rejects`, and that is the whole point: pi marks a tool
  * result failed only when `execute` throws (`isError` on a returned result is
@@ -11,11 +11,6 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-
-vi.mock("../src/worktree.js", async () => {
-  const actual = await vi.importActual<typeof import("../src/worktree.js")>("../src/worktree.js");
-  return { ...actual, createWorktree: vi.fn(() => undefined) };
-});
 
 import subagentsExtension from "../src/index.js";
 
@@ -54,7 +49,7 @@ function ctx() {
   } as any;
 }
 
-describe("Agent startup failures fail the tool call (#179)", () => {
+describe("Agent tool rejects legacy worktree requests", () => {
   beforeEach(() => {
     originalCwd = process.cwd();
     cwd = mkdtempSync(join(tmpdir(), "startup-error-"));
@@ -91,7 +86,7 @@ describe("Agent startup failures fail the tool call (#179)", () => {
           },
           undefined, undefined, ctx(),
         ),
-      ).rejects.toThrow('Cannot run with isolation: "worktree"');
+      ).rejects.toThrow(/worktree management has been removed/i);
     });
   }
 });

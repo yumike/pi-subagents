@@ -73,12 +73,10 @@ describe("Agent tool → persisted scheduled job", () => {
       subagent_type: "general-purpose",
       thinking: "high",
       isolated: true,
-      isolation: "worktree",
     });
     try {
       expect(job.thinking).toBe("high");
       expect(job.isolated).toBe(true);
-      expect(job.isolation).toBe("worktree");
       expect(job.prompt).toBe("do the thing");
       expect(job.enabled).toBe(true);
     } finally {

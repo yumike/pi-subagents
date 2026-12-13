@@ -22,7 +22,6 @@ function makeMockManager() {
   const spawnFn = vi.fn(() => "agent-" + Math.random().toString(36).slice(2, 10));
   return {
     spawn: spawnFn,
-    awaitStartup: vi.fn(async () => {}),
     getRecord: vi.fn(() => ({ promise: Promise.resolve("done") })),
   } as any;
 }
@@ -344,7 +343,6 @@ describe("SubagentScheduler — fire path", () => {
       maxTurns: 12,
       isolated: true,
       runInBackground: true,
-      isolation: undefined,
     });
   });
 
@@ -395,19 +393,17 @@ describe("SubagentScheduler — fire path", () => {
     }));
   });
 
-  it("records lastStatus error when the agent fails to start after spawn returns", async () => {
-    // Under isolation: "worktree" the agent is not running when spawn() returns
-    // — the repo copy is awaited. A failure there must be recorded as a failed
-    // run, not as the success the missing run promise would otherwise imply.
-    manager.awaitStartup.mockRejectedValueOnce(new Error('Cannot run with isolation: "worktree"'));
+  it("never starts a persisted worktree job in the main checkout", () => {
     const job = scheduler.addJob({
-      name: "no-worktree", description: "x", schedule: "+1s",
-      subagent_type: "general-purpose", prompt: "x", isolation: "worktree",
+      name: "legacy", description: "x", schedule: "+1s",
+      subagent_type: "general-purpose", prompt: "x",
     });
+    const legacy = { ...job, isolation: "worktree" };
+    store.update(job.id, legacy);
     vi.advanceTimersByTime(2_000);
-    await vi.advanceTimersByTimeAsync(0);
 
-    expect(scheduler.list().find(j => j.id === job.id)?.lastStatus).toBe("error");
+    expect(manager.spawn).not.toHaveBeenCalled();
+    expect(store.get(job.id)?.lastStatus).toBe("error");
   });
 
   // ── Status reflection from record.status (regression for bug #1) ────

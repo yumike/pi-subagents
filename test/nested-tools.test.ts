@@ -79,7 +79,6 @@ beforeEach(() => {
   manager = {
     spawn,
     spawnAndWait,
-    awaitStartup: vi.fn(async () => {}),
     getRecord: (id: string) => records.get(id),
     resume: vi.fn(),
   } as any;
@@ -155,8 +154,7 @@ describe("child-safe nested Agent tools", () => {
   });
 
   it("resolves nested types without touching the process-global registry", async () => {
-    // A worktree-isolated parent hands its own config root down. Resolving from
-    // it must not swap the registry the main session and every other agent read.
+    // Resolving from the inherited config root must not replace the shared registry.
     const otherCwd = mkdtempSync(join(tmpdir(), "nested-tools-config-"));
     const otherAgentDir = join(otherCwd, ".pi", "agents");
     mkdirSync(otherAgentDir, { recursive: true });
@@ -287,6 +285,12 @@ describe("child-safe nested Agent tools", () => {
     expect(manager.resume).not.toHaveBeenCalled();
   });
 
+  it("keeps isolated without offering Git worktree isolation in the nested Agent schema", () => {
+    const [agent] = tools();
+    expect(agent.parameters.properties).toHaveProperty("isolated");
+    expect(agent.parameters.properties).not.toHaveProperty("isolation");
+  });
+
   it("accepts an unlimited zero budget in the nested Agent schema", () => {
     const [agent] = tools();
     const params = { subagent_type: "scout", prompt: "Continue", description: "Continue", resume: "child-1", max_turns: 0 };
@@ -326,12 +330,9 @@ describe("child-safe nested Agent tools", () => {
   });
 
   it("reports a background child that fails to start as a tool error", async () => {
-    // Under isolation: "worktree" the child is not running when spawn() returns
-    // — the repo copy is awaited. The failure must reach the parent as an error
-    // result, not as "Nested agent started in background".
-    vi.mocked(manager.awaitStartup).mockRejectedValueOnce(
-      new Error('Cannot run with isolation: "worktree"'),
-    );
+    spawn.mockImplementationOnce(() => {
+      throw new Error("Agent session failed to start.");
+    });
     const [agent] = tools(["scout"]);
 
     const result = await execute(agent, {
@@ -339,11 +340,10 @@ describe("child-safe nested Agent tools", () => {
       description: "find files",
       prompt: "Find them",
       run_in_background: true,
-      isolation: "worktree",
     });
 
     expect(result.isError).toBe(true);
-    expect(result.content[0].text).toContain('isolation: "worktree"');
+    expect(result.content[0].text).toContain("Agent session failed to start.");
   });
 
   it("waits for a queued owned child to start and settle", async () => {
