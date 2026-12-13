@@ -2,12 +2,43 @@
  * prompts.ts — System prompt builder for agents.
  */
 
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
 import { getCurrentSystemMessage, getSystemMessageText } from "@earendil-works/pi-ai";
-import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { type ExtensionContext, getAgentDir, type NormalizedBuildSystemPromptOptions } from "@earendil-works/pi-coding-agent";
 import type { AgentConfig, EnvInfo } from "./types.js";
 
 // Pi declares the child's tools separately and builds runtime sections from its own loadout.
-const runtimeSections = new Set(["tools", "skills", "model", "cwd", "session_model", "codemode", "mcp_servers"]);
+const runtimeSections = new Set(["tools", "skills", "model", "cwd", "session_model", "codemode", "mcp_servers", "delegation"]);
+
+export async function applyDelegationPolicy(
+  options: Pick<NormalizedBuildSystemPromptOptions, "selectedTools" | "hiddenTools" | "sections">,
+  nested: boolean,
+): Promise<void> {
+  if (!options.selectedTools.includes("Agent") || options.hiddenTools.includes("Agent")) {
+    delete options.sections.delegation;
+    return;
+  }
+
+  const path = join(getAgentDir(), "subagent-models.md");
+  let modelGuidance = "";
+  try {
+    modelGuidance = (await readFile(path, "utf8")).trim();
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+      console.warn(`[pi-subagents] Cannot read ${path}: ${error}`);
+    }
+  }
+
+  const workflow = nested
+    ? "Delegate only to allowed types. Collect background results with get_subagent_result before finishing."
+    : "For broad exploration or research, delegate a focused search to general-purpose or a suitable specialist. Use direct tools for known targets. Background completion is announced; keep working instead of polling or sleeping.";
+
+  options.sections.delegation = `Use Agent for matching specialties, independent parallel tasks or context-heavy work. Don't duplicate delegated work. Verify edits before reporting them.
+${workflow}
+Consider your current model. Delegate when another model's strengths justify the handoff; keep trivial work inline.`;
+  if (modelGuidance) options.sections.delegation += `\n\n${modelGuidance}`;
+}
 
 export function getParentInstructions(ctx: Pick<ExtensionContext, "getSystemPrompt" | "sessionManager">): string {
   const prompt = ctx.getSystemPrompt();

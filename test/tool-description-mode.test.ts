@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { countTokens } from "gpt-tokenizer/encoding/o200k_base";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import subagentsExtension from "../src/index.js";
+import { applyDelegationPolicy } from "../src/prompts.js";
 import { setWorktreeIsolationEnabled } from "../src/worktree.js";
 
 function makePi() {
@@ -34,6 +35,15 @@ function makePi() {
     handlers,
   };
 }
+
+it.each([
+  { selectedTools: ["read"], hiddenTools: [] },
+  { selectedTools: ["Agent"], hiddenTools: ["Agent"] },
+])("omits delegation policy when Agent is not exposed: %j", async (tools) => {
+  const sections = { delegation: "stale", other: "keep" };
+  await applyDelegationPolicy({ ...tools, sections }, false);
+  expect(sections).toEqual({ other: "keep" });
+});
 
 describe("compact Agent description", () => {
   let tmpDir: string;
@@ -103,14 +113,33 @@ describe("compact Agent description", () => {
     expect(desc).toContain("- general-purpose:");
   });
 
-  it("does not advertise Explore in default model-facing guidance", () => {
+  it("does not advertise Explore in default model-facing guidance", async () => {
     const tools = setup();
     const agent = tools.get("Agent");
     expect(agent.description).not.toContain("- Explore:");
-    expect(agent.promptGuidelines.join("\n")).not.toContain("e.g. Explore");
+    const sections: Record<string, string> = {};
+    await applyDelegationPolicy({ selectedTools: ["Agent"], hiddenTools: [], sections }, false);
+    expect(sections.delegation).not.toContain("Explore");
     for (const name of ["get_subagent_result", "steer_subagent"]) {
       expect(JSON.stringify(tools.get(name).parameters)).not.toContain("`explore");
     }
+  });
+
+  it("reads only global model guidance and picks up edits on the next run", async () => {
+    setup();
+    writeFileSync(join(tmpDir, ".pi", "subagent-models.md"), "project override");
+    const sections: Record<string, string> = {};
+    const options = { selectedTools: ["Agent"], hiddenTools: [], sections };
+    await applyDelegationPolicy(options, false);
+    const defaults = sections.delegation;
+    expect(defaults).not.toContain("project override");
+    const path = join(hermeticAgentDir, "subagent-models.md");
+    writeFileSync(path, "# My models\n");
+    await applyDelegationPolicy(options, false);
+    expect(sections.delegation).toBe(`${defaults}\n\n# My models`);
+    writeFileSync(path, "  \n");
+    await applyDelegationPolicy(options, false);
+    expect(sections.delegation).toBe(defaults);
   });
 
   it.each(["full", "compact", "custom", "tiny", true, null])(

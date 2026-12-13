@@ -33,6 +33,7 @@ import { describeModel, type ModelRegistry, resolveModel } from "./model-resolve
 import { checkModelScope, setScopeModelsEnabled } from "./model-scope.js";
 import { setMaxSubagentDepth } from "./nested-tools.js";
 import { createOutputFilePath, ensureOutputFile, getOutputTranscriptDefault, setOutputTranscriptDefault, streamToOutputFile, writeInitialEntry } from "./output-file.js";
+import { applyDelegationPolicy } from "./prompts.js";
 import { SubagentScheduler } from "./schedule.js";
 import { resolveStorePath, ScheduleStore } from "./schedule-store.js";
 import { applyAndEmitLoaded, loadSettings } from "./settings.js";
@@ -394,9 +395,10 @@ export default function (pi: ExtensionAPI) {
     message => pi.sendMessage(message, { deliverAs: "followUp", triggerTurn: true }),
   );
 
-  pi.on("before_agent_start", (_event, ctx) => {
+  pi.on("before_agent_start", (event, ctx) => {
     currentCtx = ctx;
     completionOutbox.start();
+    if (event.systemPromptOptions) return applyDelegationPolicy(event.systemPromptOptions, false);
   });
   pi.on("agent_start", (_event, ctx) => {
     currentCtx = ctx;
@@ -1375,12 +1377,6 @@ ${buildCompactTypeListText()}`;
     label: "Agent",
     description: compactAgentToolDescription,
     promptSnippet: "Launch autonomous sub-agents for complex multi-step tasks",
-    promptGuidelines: [
-      "Use Agent with specialized agents when the task matches an agent type's description. Subagents are valuable for parallelizing independent queries or for protecting the main context window from excessive results, but should not be used excessively when not needed. Importantly, avoid duplicating work that subagents are already doing — if you delegate research to a subagent, do not also perform the same searches yourself.",
-      "For broad codebase exploration or research, delegate a focused search to general-purpose or an appropriate custom agent. Use direct tools (read, grep, find) when the target is already known.",
-      "When an agent runs in the background, you will be notified on completion — do not poll or sleep waiting for it. Continue with other work instead.",
-      "Trust but verify: an agent's summary describes intent, not outcome. When an agent writes or edits code, check the actual changes before reporting work as done.",
-    ],
     parameters: Type.Object({
       prompt: Type.String(),
       description: Type.String({ description: "UI label, 3-5 words." }),
