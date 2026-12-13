@@ -243,7 +243,7 @@ Group completions render each agent as a separate block. The LLM receives struct
 |------|-------|-------|-------------|-------------|
 | `general-purpose` | all 7 | inherit | `append` | Inherits parent instructions and project conventions |
 
-The `general-purpose` agent inherits the parent’s instructions, including project files and custom sections. Pi supplies the child’s own tool declarations, skills, model, working directory and MCP context instead of copying the parent’s runtime sections. If the effective prompt is opaque or differs from the recorded sections, the entire prompt is inherited to avoid losing instructions.
+The `general-purpose` agent inherits the parent’s instructions, including project files and custom sections. Pi supplies the child’s own tool declarations, skills, model, working directory and MCP context instead of copying the parent’s runtime sections. If a reload changes section order, the child follows the live order. Unless the recorded sections reproduce the effective prompt exactly, the entire prompt is inherited to avoid losing instructions.
 
 This fork puts delegation guidelines and model recommendations in a separate `<delegation>` section only when `Agent` is visible. Append-mode agents omit the parent's section and receive their own if they can delegate. Nested agents must collect background results before finishing rather than rely on parent notifications.
 
