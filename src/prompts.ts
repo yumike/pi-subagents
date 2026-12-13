@@ -46,10 +46,20 @@ export function getParentInstructions(ctx: Pick<ExtensionContext, "getSystemProm
   if (!projection) return prompt;
 
   const current = getCurrentSystemMessage(projection.messages);
-  // A forced prompt or an unsent change can differ from the last recorded sections.
-  if (!current?.sections || getSystemMessageText(current) !== prompt) return prompt;
+  if (!current?.sections) return prompt;
 
-  const sections = Object.fromEntries(Object.entries(current.sections).filter(([key]) => !runtimeSections.has(key)));
+  let entries = Object.entries(current.sections);
+  if (getSystemMessageText(current) !== prompt) {
+    // After reload, replay appends new sections even when Pi renders them earlier.
+    // Positions only suggest an order; never filter unless the whole prompt matches.
+    entries = entries
+      .map(entry => ({ entry, offset: prompt.indexOf(entry[1] ?? "") }))
+      .sort((a, b) => a.offset - b.offset)
+      .map(({ entry }) => entry);
+    if (getSystemMessageText({ ...current, sections: Object.fromEntries(entries) }) !== prompt) return prompt;
+  }
+
+  const sections = Object.fromEntries(entries.filter(([key]) => !runtimeSections.has(key)));
   return getSystemMessageText({ ...current, sections });
 }
 

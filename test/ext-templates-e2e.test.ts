@@ -120,7 +120,7 @@ describe("ext: / tools: scoping — template-driven e2e (real pi-mono, headless)
       },
     });
     sessionManager.appendMessage({
-      role: "system", timestamp: 2, content: "", sections: { policy: "CURRENT_POLICY" },
+      role: "system", timestamp: 2, content: "", sections: { policy: "CURRENT_POLICY", delegation: "STALE_DELEGATION" },
     });
     const ctx = {
       cwd: FIXTURES_DIR, sessionManager, isProjectTrusted: () => true, model, modelRegistry,
@@ -177,6 +177,23 @@ describe("ext: / tools: scoping — template-driven e2e (real pi-mono, headless)
     const { prompt } = await runScenario("prompt-mode-append");
     expect(prompt).toContain([PARENT_PROMPT, "PROJECT_RULE", "CURRENT_POLICY"].join("\n\n"));
     expect(prompt).not.toContain("STALE_");
+  });
+
+  const reordered = [
+    PARENT_PROMPT, "CURRENT_POLICY", "PROJECT_RULE", "STALE_TOOLS", "STALE_SKILLS", "STALE_CWD",
+    "STALE_MODEL", "STALE_SESSION", "STALE_DELEGATION", "STALE_CODEMODE", "STALE_MCP",
+  ].join("\n\n");
+
+  it("filters runtime sections after reload while preserving live instruction order", async () => {
+    const { prompt } = await runScenario("prompt-mode-append", reordered);
+    expect(prompt).toContain([PARENT_PROMPT, "CURRENT_POLICY", "PROJECT_RULE"].join("\n\n"));
+    expect(prompt).not.toContain("STALE_");
+  });
+
+  it("keeps unrecorded instructions even when every recorded section is present", async () => {
+    const live = `${reordered}\n\nAdditional policy`;
+    const { prompt } = await runScenario("prompt-mode-append", live);
+    expect(prompt).toContain(live);
   });
 
   it("keeps an effective prompt that differs from the recorded sections intact", async () => {
