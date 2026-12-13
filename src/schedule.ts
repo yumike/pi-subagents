@@ -21,9 +21,10 @@ import { nanoid } from "nanoid";
 import type { AgentManager } from "./agent-manager.js";
 import { normalizeMaxTurns } from "./agent-runner.js";
 import { resolveSpawnType } from "./agent-types.js";
+import { assertNoWorktree } from "./invocation-config.js";
 import { resolveModel } from "./model-resolver.js";
 import type { ScheduleStore } from "./schedule-store.js";
-import type { IsolationMode, ScheduledSubagent, SubagentType, ThinkingLevel } from "./types.js";
+import type { ScheduledSubagent, SubagentType, ThinkingLevel } from "./types.js";
 
 /** Event emitted on `pi.events` for cross-extension consumers. */
 export type ScheduleChangeEvent =
@@ -44,7 +45,6 @@ export interface NewJobInput {
   thinking?: ThinkingLevel;
   max_turns?: number;
   isolated?: boolean;
-  isolation?: IsolationMode;
 }
 
 export class SubagentScheduler {
@@ -93,6 +93,7 @@ export class SubagentScheduler {
    * format and tags `scheduleType`. Throws on invalid input.
    */
   buildJob(input: NewJobInput): ScheduledSubagent {
+    assertNoWorktree(input);
     const detected = SubagentScheduler.detectSchedule(input.schedule);
     return {
       id: nanoid(10),
@@ -107,7 +108,6 @@ export class SubagentScheduler {
       thinking: input.thinking,
       max_turns: input.max_turns,
       isolated: input.isolated,
-      isolation: input.isolation,
       enabled: true,
       createdAt: new Date().toISOString(),
       runCount: 0,
@@ -246,6 +246,7 @@ export class SubagentScheduler {
       // an Agent call — not a file deleted directly from a shell. The catch below turns
       // this into lastStatus: "error" plus an error event, like any other
       // fire-time failure.
+      assertNoWorktree(job);
       const dispatch = resolveSpawnType(job.subagent_type);
       if (!dispatch.ok) throw new Error(dispatch.message);
       agentId = manager.spawn(pi, ctx, dispatch.type, job.prompt, {
@@ -256,7 +257,6 @@ export class SubagentScheduler {
         maxTurns: job.max_turns,
         isolated: job.isolated,
         thinkingLevel: job.thinking,
-        isolation: job.isolation,
         // A scheduled run has no tool call to build this, so without it the
         // conversation viewer shows nothing about how the job was configured.
         // The model is left out on purpose: agent-manager fills in the effective
@@ -269,7 +269,6 @@ export class SubagentScheduler {
           maxTurns: normalizeMaxTurns(job.max_turns),
           isolated: job.isolated,
           runInBackground: true,
-          isolation: job.isolation,
         },
       });
     } catch (err) {
@@ -295,10 +294,7 @@ export class SubagentScheduler {
     // AgentManager's promise resolves either way (its .catch returns ""), so we
     // can't infer success/failure from the promise — read record.status instead.
     // Terminal states: completed/steered = success; error/aborted/stopped = error.
-    // awaitStartup first: with isolation: "worktree" the run promise only exists
-    // once the repo copy is made, and a failed copy rejects here.
-    manager.awaitStartup(agentId)
-      .then(() => manager.getRecord(agentId)?.promise)
+    Promise.resolve(manager.getRecord(agentId)?.promise)
       .then(() => {
         const r = manager.getRecord(agentId);
         const failed = r?.status === "error" || r?.status === "aborted" || r?.status === "stopped";

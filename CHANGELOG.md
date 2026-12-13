@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+> **Breaking: Built-in Git worktree management is removed.** See the [migration guide](README.md#migrating-from-built-in-git-worktrees).
+
 ### Changed
 - **Task-aware model and reasoning guidance.** Agent descriptions now encourage choosing a model and reasoning effort for each delegated task rather than routinely matching the parent. Fields remain optional; inheritance and agent-file pin precedence are unchanged.
 - **BREAKING: Operational settings are global and read-only.** The `/agents` Settings UI and `subagents:settings_changed` event are removed; project `.pi/subagents.json` files are ignored without deletion or migration. Manually move wanted preferences into `<getAgentDir()>/subagents.json` (default `~/.pi/agent/subagents.json`); the viewer's `m` toggle now changes only in-memory state until reload or restart.
@@ -16,11 +18,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **BREAKING: Scripted subagent workflows.** `SubagentWorkflow`, its run inspector, `workflowsEnabled`, and `--subagents-workflow-file` are removed. Existing scripts cannot run through this extension; use regular `Agent` calls or another orchestration tool instead.
 - **BREAKING: The built-in `Plan` agent is removed.** Plan in the main session or use `general-purpose` with a planning brief. Update references to the old built-in; custom agents named `Plan` still work.
 - **BREAKING: The built-in `Explore` agent is removed.** Search directly or delegate to `general-purpose` with a search brief. Update references to the old built-in; custom agents named `Explore` still work.
+- **Git worktree creation, automatic commits, and cleanup.** Legacy worktree requests are rejected, not silently redirected. Remove `isolation`, `worktreeIsolation`, and worktree cleanup hooks; manage separate checkouts yourself and start Pi there or use the existing programmatic `cwd` option. `isolated` is unchanged.
 
 ### Fixed
-- **CI compatibility with current Git and Pi.** The worktree recovery test no longer depends on Git's exact diagnostic wording, and the conversation viewer accepts read-only rendered lines.
+- **CI compatibility with current Pi.** The conversation viewer accepts read-only rendered lines.
 - **Consumed background-agent results no longer queue redundant parent turns while the parent is busy.** Individual and grouped completions keep their 200 ms hold, then remain cancellable until a normal settlement boundary rechecks consumption and run identity. Unread results still wake the parent; Escape and exhausted provider errors retain already-held notifications for the next activity instead of immediately restarting it. Notification content is unchanged.
-- **Failed worktree preservation now retains the checkout for recovery.** Status, staging, preservation-commit, or branch-creation failures return its path and an explicit error instead of removing it.
 
 
 ## [0.19.0] - 2026-08-25

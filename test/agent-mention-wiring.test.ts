@@ -548,7 +548,7 @@ describe("mentioning an agent that has never run", () => {
   it("reports a failed start instead of silently doing nothing", async () => {
     const { lifecycle } = bootDirect();
     vi.mocked(runAgent).mockImplementation(() => {
-      throw new Error("worktree unavailable");
+      throw new Error("session unavailable");
     });
 
     const uiCtx = ctx();
@@ -661,7 +661,7 @@ describe("letting a clone of the conversation start the agent", () => {
   it("reports a fallback that also fails rather than going quiet", async () => {
     const { lifecycle } = boot();
     vi.mocked(runAgent).mockImplementation(() => {
-      throw new Error("worktree unavailable");
+      throw new Error("session unavailable");
     });
     cloneReturns({ spawned: false, error: "no session file" });
 

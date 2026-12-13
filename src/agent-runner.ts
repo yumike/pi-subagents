@@ -405,14 +405,8 @@ export interface RunOptions {
    * frontmatter asks otherwise.
    */
   nested?: boolean;
-  /** Override working directory (e.g. for worktree isolation). */
+  /** Override working directory. */
   cwd?: string;
-  /**
-   * Directory the worktree copy was created from. Set only when `cwd` points
-   * into a worktree — the prompt then tells the agent to stay in the copy
-   * instead of following the inherited parent prompt back to the main tree.
-   */
-  worktreeBase?: string;
   /**
    * Where .pi config is discovered (project extensions, skills, pi settings,
    * agent memory). Default: same as the working directory. The manager sets
@@ -423,8 +417,6 @@ export interface RunOptions {
    * WARNING for future callers: if you pass `cwd` pointing at a directory the
    * user didn't open, you almost certainly must pass `configCwd` too —
    * omitting it makes the target's `.pi` extensions execute in this process.
-   * (Worktree isolation is the one intentional exception: its copy IS the
-   * parent's repo, so config resolving inside it is correct.)
    */
   configCwd?: string;
   /** Called on tool start/end with activity info. */
@@ -631,7 +623,6 @@ export async function runAgent(
   // Nested tools resolved against a fresh local registry, not this shared snapshot.
   const isolated = options.nested ? options.isolated : agentConfig?.isolated ?? options.isolated;
 
-  // Resolve working directory: worktree override > parent cwd
   const effectiveCwd = options.cwd ?? ctx.cwd;
   // Filesystem work happens in effectiveCwd; config discovery in configCwd.
   // They differ only for SpawnOptions.cwd spawns (config stays with the parent).
@@ -641,7 +632,6 @@ export async function runAgent(
 
   // Build prompt extras (memory, skill preloading)
   const extras: PromptExtras = {};
-  if (options.worktreeBase) extras.worktreeBase = options.worktreeBase;
 
   // Resolve extensions/skills: isolated overrides to false
   const extensions = isolated ? false : config.extensions;

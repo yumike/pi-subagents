@@ -26,7 +26,7 @@ import { type CompletionMessage, CompletionOutbox } from "./completion-outbox.js
 import { type RpcHandle, registerRpcHandlers } from "./cross-extension-rpc.js";
 import { loadCustomAgents } from "./custom-agents.js";
 import { GroupJoinManager } from "./group-join.js";
-import { isolationParam, resolveAgentInvocationConfig, resolveJoinMode } from "./invocation-config.js";
+import { assertNoWorktree, resolveAgentInvocationConfig, resolveJoinMode } from "./invocation-config.js";
 import { describeMention, handleBase, isReservedHandle, parseMention, resolveHandleToType, stripAgentPrefix } from "./mention.js";
 import { runMentionClone } from "./mention-clone.js";
 import { describeModel, type ModelRegistry, resolveModel } from "./model-resolver.js";
@@ -61,7 +61,6 @@ import { FleetList, type FleetUICtx } from "./ui/fleet-list.js";
 import { showSchedulesMenu } from "./ui/schedule-menu.js";
 import { selectItem } from "./ui/select-item.js";
 import { getLifetimeCost, getLifetimeTotal, getSessionContextPercent, type LifetimeUsage, PendingUsagePool, toReportedUsage } from "./usage.js";
-import { isWorktreeIsolationEnabled, setWorktreeIsolationEnabled } from "./worktree.js";
 import { escapeXml } from "./xml.js";
 
 // ---- Shared helpers ----
@@ -665,7 +664,7 @@ export default function (pi: ExtensionAPI) {
     const { state, callbacks } = createActivityTracker(resolveEffectiveMaxTurns(dispatch.type, options?.maxTurns));
     const id = manager.spawn(piRef, ctxRef, dispatch.type, prompt, { ...options, ...callbacks });
     agentActivity.set(id, state);
-    // Queued and worktree-starting agents have not fired onStart yet.
+    // Queued agents have not fired onStart yet.
     if (ctxRef.hasUI) {
       fleet.setUICtx(ctxRef.ui as unknown as FleetUICtx);
       fleet.ensureTimer();
@@ -776,7 +775,6 @@ export default function (pi: ExtensionAPI) {
         getCtx: () => currentCtx,
         manager: {
           spawn: spawnTopLevel,
-          awaitStartup: (id) => manager.awaitStartup(id),
           getRecord: (id) => manager.getRecord(id),
           // Unguarded on purpose: the stop handler now runs the top-level check
           // itself off `getRecord`, and reports the refusal instead of the
@@ -953,15 +951,12 @@ export default function (pi: ExtensionAPI) {
         // spawnResolved, not spawnTopLevel: the latter strips
         // `resumeSessionFile` and `reclaim` as untrusted. This path is the
         // exception — both come from a tombstone this extension wrote.
-        const id = spawnResolved(pi, ctx, dispatch.type, mention.message, {
+        spawnResolved(pi, ctx, dispatch.type, mention.message, {
           description: entry.description,
           reclaim: { handle: entry.handle, alias: entry.alias },
           resumeSessionFile: entry.sessionFile,
           isBackground: true,
         });
-        // The agent may still be starting — wait, so a startup failure lands in
-        // the catch below instead of being announced as a resume.
-        await manager.awaitStartup(id);
         // The tombstone deliberately stays. `resolveMention` prefers the live
         // record holding these same names, so it cannot shadow the resume — and
         // if this run dies before establishing its own session, the original
@@ -970,8 +965,6 @@ export default function (pi: ExtensionAPI) {
         // keyed by the same handle, so nothing accumulates.
         ctx.ui.notify(`Resuming ${target}`, "info");
       } catch (err) {
-        // The type is already settled above, so what is left is a spawn-time
-        // failure: a strict worktree-isolation error, an unusable cwd.
         ctx.ui.notify(
           `Could not resume ${target}: ${err instanceof Error ? err.message : String(err)}`,
           "warning",
@@ -1011,19 +1004,16 @@ export default function (pi: ExtensionAPI) {
       // until this hook returns. The user gets their prompt back immediately
       // and the agent appears in FleetView when it starts.
       void runMentionClone({ ctx, type, message: mention.message, agentTool: registeredAgentTool })
-        .then(async (result) => {
+        .then((result) => {
           if (result.spawned) return;
           // A clone that could not run must not swallow the mention: start the
           // agent the direct way rather than leaving the user with a toast and
           // nothing running.
           try {
-            const id = spawnTopLevel(pi, ctx, type, mention.message, {
+            spawnTopLevel(pi, ctx, type, mention.message, {
               description: describeMention(mention.message),
               isBackground: true,
             });
-            // Same reason as the direct path below: the agent may still be
-            // starting, and a failure there must reach this catch.
-            await manager.awaitStartup(id);
             ctx.ui.notify(`Started ${label} directly — ${result.error}`, "warning");
           } catch (err) {
             ctx.ui.notify(
@@ -1041,14 +1031,10 @@ export default function (pi: ExtensionAPI) {
       // manager's onStart/onComplete callbacks own the fleet list
       // and the completion notification — the same contract the scheduler and
       // cross-extension RPC spawns run under.
-      const id = spawnTopLevel(pi, ctx, type, mention.message, {
+      spawnTopLevel(pi, ctx, type, mention.message, {
         description: describeMention(mention.message),
         isBackground: true,
       });
-      // The agent may still be starting (a worktree copy is an awaited git
-      // call) — report a failure that lands there as a failed start, not as a
-      // "Started" toast for an agent that never ran.
-      await manager.awaitStartup(id);
       ctx.ui.notify(`Started @${handleBase(type)}`, "info");
     } catch (err) {
       ctx.ui.notify(`Could not start @${handleBase(type)}: ${err instanceof Error ? err.message : String(err)}`, "error");
@@ -1088,7 +1074,7 @@ export default function (pi: ExtensionAPI) {
     // extensions bound there can release what they armed in `session_start` (#242).
     // pi awaits this handler, and the process exits right after — unawaited, those
     // handlers would never run. Internally bounded, so a hung one can't strand quit.
-    await manager.dispose(pi);
+    await manager.dispose();
     // Other shutdown handlers may have flushed before the final child usage.
     // Bus listeners are not awaited, so consumers must flush synchronously on quit.
     pi.events.emit("subagents:disposed", {});
@@ -1338,7 +1324,6 @@ export default function (pi: ExtensionAPI) {
       setAgentMentions: setAgentMentionMode,
       setRememberAgents,
       setOutputTranscript: setOutputTranscriptDefault,
-      setWorktreeIsolation: setWorktreeIsolationEnabled,
       setMaxSubagentDepth: setMaxSubagentDepth,
       setFallbackSubagent: setFallbackSubagent,
       setReportUsage,
@@ -1366,7 +1351,7 @@ export default function (pi: ExtensionAPI) {
     isSchedulingEnabled() ? scheduleParamShape : {};
 
   const compactAgentToolDescription = `Delegate a self-contained task. Calls in one message run concurrently. Verify edits and summarize results. Agent-file pins override arguments.
-${isWorktreeIsolationEnabled() ? 'With isolation: "worktree", changes stay on the reported branch.\n' : ""}Types (.pi/agents/ or global):
+Types (.pi/agents/ or global):
 ${buildCompactTypeListText()}`;
 
   // Held rather than registered inline: the mention clone reuses this exact
@@ -1410,7 +1395,6 @@ ${buildCompactTypeListText()}`;
       ),
       isolated: Type.Optional(Type.Boolean({ description: "Built-in tools only." })),
       inherit_context: Type.Optional(Type.Boolean({ description: "Fork parent conversation (default false)." })),
-      ...isolationParam(isWorktreeIsolationEnabled()),
       ...scheduleParam,
     }),
 
@@ -1533,6 +1517,7 @@ ${buildCompactTypeListText()}`;
     // ---- Execute ----
 
     execute: async (toolCallId, params, signal, onUpdate, ctx) => {
+      assertNoWorktree(params);
       currentCtx = ctx;
       if (ctx.hasUI) fleet.setUICtx(ctx.ui as unknown as FleetUICtx);
 
@@ -1572,7 +1557,6 @@ ${buildCompactTypeListText()}`;
       const customConfig = getAgentConfig(subagentType);
 
       const resolvedConfig = resolveAgentInvocationConfig(customConfig, params, {
-        worktreeAllowed: isWorktreeIsolationEnabled(),
         defaultRunInBackground: getBackgroundByDefault(),
       });
 
@@ -1606,7 +1590,6 @@ ${buildCompactTypeListText()}`;
       const inheritContext = resolvedConfig.inheritContext;
       const runInBackground = resolvedConfig.runInBackground;
       const isolated = resolvedConfig.isolated;
-      const isolation = resolvedConfig.isolation;
       // Whether this spawn writes its .output transcript. Per-agent
       // frontmatter (`output_transcript`) wins; otherwise the global
       // default applies. `attachTranscript` below is the SOLE gate — every
@@ -1650,7 +1633,6 @@ ${buildCompactTypeListText()}`;
         isolated,
         inheritContext,
         runInBackground,
-        isolation,
       };
       // Tool-result render shows the mode label too; viewer's header already does.
       const modeLabel = getPromptModeLabel(subagentType);
@@ -1722,7 +1704,6 @@ ${buildCompactTypeListText()}`;
             thinking: thinking,
             max_turns: effectiveMaxTurns,
             isolated: isolated,
-            isolation: isolation,
           });
           const next = scheduler.getNextRun(job.id);
           return textResult(
@@ -1858,7 +1839,6 @@ ${buildCompactTypeListText()}`;
           inheritContext,
           thinkingLevel: thinking,
           isBackground: true,
-          isolation,
           invocation: agentInvocation,
           rootSessionId: ctx.sessionManager.getSessionId(),
           ...bgCallbacks,
@@ -1877,18 +1857,6 @@ ${buildCompactTypeListText()}`;
         agentActivity.set(id, bgState);
         fleet.ensureTimer();
         fleet.update();
-
-        // With isolation: "worktree" the agent isn't running yet — the repo
-        // copy is an awaited git call. Wait for it here, after the synchronous
-        // wiring above, so a strict-isolation failure still fails THIS tool
-        // call instead of being reported as a subagent that ran (#179).
-        try {
-          await manager.awaitStartup(id);
-        } catch (err) {
-          agentActivity.delete(id);
-          fleet.update();
-          throw err;
-        }
 
         if (!record || joinMode == null || joinMode === 'async') {
           // Foreground/no join mode or explicit async — not part of any batch
@@ -2014,7 +1982,6 @@ ${buildCompactTypeListText()}`;
           isolated,
           inheritContext,
           thinkingLevel: thinking,
-          isolation,
           invocation: agentInvocation,
           signal,
           rootSessionId: ctx.sessionManager.getSessionId(),
@@ -2649,15 +2616,7 @@ inherit_context: <true to fork parent conversation into agent so it sees chat hi
 run_in_background: <pin this agent to background (true) or foreground (false). Omit to follow the backgroundByDefault setting, which is background>
 output_transcript: <false to write no transcript file or path for this agent. Independent of persist_session. Default: true>
 isolated: <true for no extension/MCP tools, only built-in tools. Default: false>
-memory: <"user" (global), "project" (per-project), or "local" (gitignored per-project) for persistent memory. Omit for none>${
-      // Offering the field on a project that turned worktrees off would bake a
-      // request that is refused at spawn time into a file that outlives the
-      // session — the #231 pathology (models fill the fields they are shown)
-      // one layer up. Built per invocation, so this read is live.
-      isWorktreeIsolationEnabled()
-        ? `\nisolation: <"worktree" to run in isolated git worktree; "off" to refuse one even when the caller asks. Omit for normal>`
-        : ""
-    }
+memory: <"user" (global), "project" (per-project), or "local" (gitignored per-project) for persistent memory. Omit for none>
 ---
 
 <system prompt body — instructions for the agent>
@@ -2670,7 +2629,7 @@ Guidelines for choosing settings:
 - Use prompt_mode: replace for fully custom agents with their own personality/instructions
 - Set inherit_context: true if the agent needs to know what was discussed in the parent conversation
 - Set isolated: true if the agent should NOT have access to MCP servers or other extensions
-- Set output_transcript: false to skip writing this agent's transcript; this alone doesn't keep the run off disk (persist_session, isolation: worktree commits, and memory still write) — set those too if that's the goal
+- Set output_transcript: false to skip writing this agent's transcript; this alone doesn't keep the run off disk (persist_session and memory still write) — set those too if that's the goal
 - Only include frontmatter fields that differ from defaults — omit fields where the default is fine
 
 Write the file using the write tool. Only write the file, nothing else.`;

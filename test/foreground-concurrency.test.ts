@@ -12,6 +12,9 @@
 // anywhere, so a release() that never fires waits forever. Every test that
 // exercises a path out of the queue therefore asserts the waiter RESOLVES.
 
+import { mkdtempSync, rmdirSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AgentManager } from "../src/agent-manager.js";
 
@@ -20,15 +23,7 @@ vi.mock("../src/agent-runner.js", () => ({
   resumeAgent: vi.fn(),
 }));
 
-vi.mock("../src/worktree.js", () => ({
-  createWorktree: vi.fn(),
-  cleanupWorktree: vi.fn(() => ({ hasChanges: false })),
-  pruneWorktrees: vi.fn(),
-  isWorktreeIsolationEnabled: vi.fn(() => true),
-}));
-
 import { runAgent } from "../src/agent-runner.js";
-import { createWorktree } from "../src/worktree.js";
 
 const mockPi = {} as any;
 const mockCtx = { cwd: "/tmp" } as any;
@@ -82,7 +77,6 @@ describe("maxConcurrentForeground", () => {
 
   afterEach(() => {
     manager?.dispose();
-    vi.mocked(createWorktree).mockReset();
   });
 
   // The governing constraint: a user who never sets this must see exactly the
@@ -343,24 +337,23 @@ describe("maxConcurrentForeground", () => {
     });
   });
 
-  // #179: a strict worktree-isolation failure throws out of spawnAndWait on the
-  // immediate path. Queue pressure must not silently turn that into a result.
   it("rethrows a drain-time startup failure, and keeps draining", async () => {
     const resolvers = controllableRuns();
     manager = new AgentManager();
     manager.setMaxConcurrentForeground(1);
 
-    vi.mocked(createWorktree).mockReturnValue(undefined as any);
-
     const first = fg(manager, "holder");
-    const doomed = fg(manager, "doomed", { isolation: "worktree" });
+    const cwd = mkdtempSync(join(tmpdir(), "foreground-cwd-"));
+    const doomed = fg(manager, "doomed", { cwd });
+    rmdirSync(cwd);
     const after = fg(manager, "after");
     expect(recordFor(manager, "doomed").status).toBe("queued");
+    const failure = expect(doomed).rejects.toThrow(`SpawnOptions.cwd does not exist: "${cwd}"`);
 
     resolvers.get("holder")!();
     await first;
 
-    await expect(doomed).rejects.toThrow(/worktree/i);
+    await failure;
     expect(recordFor(manager, "doomed").status).toBe("error");
     // The throw above IS the caller's report. Left unconsumed, the record would
     // also nudge the session — the same failure delivered twice, and only for

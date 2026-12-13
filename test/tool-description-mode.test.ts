@@ -5,7 +5,6 @@ import { countTokens } from "gpt-tokenizer/encoding/o200k_base";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import subagentsExtension from "../src/index.js";
 import { applyDelegationPolicy } from "../src/prompts.js";
-import { setWorktreeIsolationEnabled } from "../src/worktree.js";
 
 function makePi() {
   const tools = new Map<string, any>();
@@ -81,11 +80,6 @@ describe("compact Agent description", () => {
   afterEach(async () => {
     await shutdown?.();
     shutdown = undefined;
-    // applySettings only applies keys that are PRESENT, so a subagents.json
-    // without `worktreeIsolation` leaves the module singleton wherever the
-    // previous test left it. Reset it so each setup()'s settings decide, and
-    // so the "default" assertions below really test the default.
-    setWorktreeIsolationEnabled(true);
     process.chdir(prevCwd);
     if (prevAgentDir == null) delete process.env.PI_CODING_AGENT_DIR;
     else process.env.PI_CODING_AGENT_DIR = prevAgentDir;
@@ -146,7 +140,7 @@ describe("compact Agent description", () => {
     "ignores obsolete mode %j even with both custom description files",
     (toolDescriptionMode) => {
       const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-      const content = "IGNORED CUSTOM {{typeList}} {{compactTypeList}} {{agentDir}} {{scheduleGuideline}} {{isolationGuideline}} {{unknown}}";
+      const content = "IGNORED CUSTOM {{typeList}} {{compactTypeList}} {{agentDir}} {{scheduleGuideline}} {{unknown}}";
       try {
         const tools = setup({ toolDescriptionMode }, () => {
           writeFileSync(join(tmpDir, ".pi", "agent-tool-description.md"), content);
@@ -206,7 +200,6 @@ describe("compact Agent description", () => {
       "run_in_background",
       "resume",
       "steer_subagent",
-      "worktree",
       ".pi/agents/",
       "self-contained",
       "model",
@@ -252,26 +245,11 @@ describe("compact Agent description", () => {
     });
   });
 
-  // Undeclared isolation requests are silently downgraded, so stale prose
-  // could make the model report a worktree branch that was never created.
-  describe("worktreeIsolation gates the isolation parameter and its prose", () => {
-    const props = (tools: Map<string, any>) =>
-      Object.keys(tools.get("Agent").parameters?.properties ?? {});
-
-    it("advertises `isolation` in schema and prose by default", () => {
-      const tools = setup();
-      expect(props(tools)).toContain("isolation");
-      expect(tools.get("Agent").description).toContain('isolation: "worktree"');
-    });
-
-    it("drops both when worktree isolation is disabled", () => {
-      const tools = setup({ worktreeIsolation: false });
-      const names = props(tools);
-      expect(names).not.toContain("isolation");
-      expect(tools.get("Agent").description).not.toContain("isolation");
-      // One field, not the tool — and the neighbouring gate is unaffected.
-      expect(names).toEqual(expect.arrayContaining(["prompt", "description", "subagent_type", "schedule"]));
-    });
+  it("keeps isolated without offering Git worktree isolation", () => {
+    const tool = setup().get("Agent");
+    expect(tool.parameters.properties).toHaveProperty("isolated");
+    expect(tool.parameters.properties).not.toHaveProperty("isolation");
+    expect(tool.description).not.toMatch(/worktree/i);
   });
 
   // The tool description is the only thing the orchestrator LLM knows about an

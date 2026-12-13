@@ -178,6 +178,9 @@ export function resolveSpawnTypeIn(
   const raw = typeof requested === "string" ? requested.trim() : "";
   const available = () => getAvailableTypesIn(registry).join(", ") || "(none)";
 
+  const invalid = getAgentConfigIn(registry, raw)?.configurationError;
+  if (invalid) return { ok: false, message: invalid };
+
   const key = resolveEnabledTypeIn(registry, raw);
   if (key !== undefined) return { ok: true, type: key };
 
@@ -215,6 +218,8 @@ export function resolveSpawnTypeIn(
   // unregistered general-purpose resolving to `getConfig`'s all-tools hardcoded
   // tier — is what `fallbackSubagent: none` is for, not something to close
   // under everyone silently.
+  const fallbackError = registry.get("general-purpose")?.configurationError;
+  if (fallbackError) return { ok: false, message: fallbackError };
   return { ok: true, type: "general-purpose", fellBackFrom: raw };
 }
 

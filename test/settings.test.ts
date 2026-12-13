@@ -88,7 +88,7 @@ describe("read-only global settings", () => {
   it.each([
     "backgroundByDefault", "schedulingEnabled", "scopeModels", "strictAgentFiles",
     "disableDefaultAgents", "fleetView", "rememberAgents", "outputTranscript",
-    "worktreeIsolation", "reportUsage", "showCost",
+    "reportUsage", "showCost",
   ])("loads %s booleans and drops other types", (key) => {
     for (const value of [true, false]) {
       writeGlobal({ [key]: value });
@@ -343,7 +343,6 @@ describe("read-only global settings", () => {
         setRememberAgents: vi.fn(),
         setViewerMarkdown: vi.fn(),
         setOutputTranscript: vi.fn(),
-        setWorktreeIsolation: vi.fn(),
         setMaxSubagentDepth: vi.fn(),
         setFallbackSubagent: vi.fn(),
         setReportUsage: vi.fn(),
@@ -500,13 +499,6 @@ describe("read-only global settings", () => {
       expect(appliers.setOutputTranscript).toHaveBeenCalledWith(true);
     });
 
-    it("applies worktreeIsolation (both true and false)", () => {
-      applySettings({ worktreeIsolation: false }, appliers);
-      expect(appliers.setWorktreeIsolation).toHaveBeenCalledWith(false);
-      applySettings({ worktreeIsolation: true }, appliers);
-      expect(appliers.setWorktreeIsolation).toHaveBeenCalledWith(true);
-    });
-
     it("applies defaultMaxTurns: 0 as the explicit unlimited marker", () => {
       applySettings({ defaultMaxTurns: 0 }, appliers);
       expect(appliers.setDefaultMaxTurns).toHaveBeenCalledWith(0);
@@ -568,7 +560,6 @@ describe("read-only global settings", () => {
         setRememberAgents: vi.fn(),
         setViewerMarkdown: vi.fn(),
         setOutputTranscript: vi.fn(),
-        setWorktreeIsolation: vi.fn(),
         setMaxSubagentDepth: vi.fn(),
         setFallbackSubagent: vi.fn(),
         setReportUsage: vi.fn(),

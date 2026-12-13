@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { serializeAgentFile } from "../src/agent-file-toggle.js";
-import { BUILTIN_TOOL_NAMES } from "../src/agent-types.js";
+import { BUILTIN_TOOL_NAMES, resolveSpawnTypeIn } from "../src/agent-types.js";
 import { loadCustomAgents } from "../src/custom-agents.js";
 import type { AgentConfig } from "../src/types.js";
 
@@ -806,71 +806,12 @@ Bad memory.`);
     expect(result.get("bad-mem")!.memory).toBeUndefined();
   });
 
-  it("parses isolation: worktree", () => {
-    writeAgent("isolated-wt", `---
-description: Worktree agent
-isolation: worktree
----
-
-Isolated.`);
-
-    const result = loadCustomAgents(tmpDir);
-    expect(result.get("isolated-wt")!.isolation).toBe("worktree");
-  });
-
-  it("isolation defaults to undefined when omitted", () => {
-    writeAgent("no-isolation", `---
-description: Normal
----
-
-Normal.`);
-
-    const result = loadCustomAgents(tmpDir);
-    expect(result.get("no-isolation")!.isolation).toBeUndefined();
-  });
-
-  it("rejects invalid isolation mode", () => {
-    writeAgent("bad-isolation", `---
-isolation: docker
----
-
-Bad isolation.`);
-
-    const result = loadCustomAgents(tmpDir);
-    expect(result.get("bad-isolation")!.isolation).toBeUndefined();
-  });
-
-  // `isolation: off` is a veto, not a synonym for omitting the field: agent
-  // config outranks tool-call params, so it turns a caller's "worktree" back
-  // off. That is why it must survive parsing as "off" rather than undefined.
-  it("parses isolation: off", () => {
-    writeAgent("no-wt", `---
-description: Never worktree
-isolation: off
----
-
-No worktree.`);
-
-    const result = loadCustomAgents(tmpDir);
-    expect(result.get("no-wt")!.isolation).toBe("off");
-  });
-
-  // pi's frontmatter parser is not YAML 1.1, so bare `off`/`no` stay strings
-  // and only `false` becomes a boolean — accept the spellings an author is
-  // likely to reach for rather than silently dropping them.
-  it.each([
-    ["false", "isolation: false"],
-    ["none", "isolation: none"],
-    ["no", "isolation: no"],
-  ])("accepts %s as a spelling of off", (name, line) => {
-    writeAgent(`off-${name}`, `---
-${line}
----
-
-Off.`);
-
-    const result = loadCustomAgents(tmpDir);
-    expect(result.get(`off-${name}`)!.isolation).toBe("off");
+  it("rejects a legacy worktree agent instead of falling back to general-purpose", () => {
+    writeAgent("legacy", "---\nisolation: worktree\n---\nMake changes.");
+    const agents = loadCustomAgents(tmpDir);
+    expect(resolveSpawnTypeIn(agents, "legacy")).toMatchObject({
+      ok: false, message: expect.stringContaining("isolation: worktree"),
+    });
   });
 
   // A YAML error in one file used to escape loadFromDir and abort the whole
@@ -1092,7 +1033,6 @@ Good body.`);
         outputTranscript: false,
         isolated: true,
         memory: "project",
-        isolation: "worktree",
       });
       expect(loaded.displayName).toBe("RT");
       expect(loaded.model).toBe("anthropic/claude-haiku-4-5");
@@ -1106,7 +1046,6 @@ Good body.`);
       expect(loaded.outputTranscript).toBe(false);
       expect(loaded.isolated).toBe(true);
       expect(loaded.memory).toBe("project");
-      expect(loaded.isolation).toBe("worktree");
     });
 
     // The writer used to emit `run_in_background` only when truthy, so an
