@@ -2,36 +2,32 @@
  * prompts.ts — System prompt builder for agents.
  */
 
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
 import { getCurrentSystemMessage, getSystemMessageText } from "@earendil-works/pi-ai";
-import type { ExtensionContext, NormalizedBuildSystemPromptOptions } from "@earendil-works/pi-coding-agent";
+import { type ExtensionContext, getAgentDir, type NormalizedBuildSystemPromptOptions } from "@earendil-works/pi-coding-agent";
 import type { AgentConfig, EnvInfo } from "./types.js";
 
 // Pi declares the child's tools separately and builds runtime sections from its own loadout.
 const runtimeSections = new Set(["tools", "skills", "model", "cwd", "session_model", "codemode", "mcp_servers", "delegation"]);
 
-const modelGuidance = `# Subagent models
-
-- \`openai-codex/gpt-6-luna\`: focused lookups, extraction, bounded summaries,
-  and mechanical changes with clear checks. Not for architectural decisions
-  or judging semantic compatibility, contract safety, or deletion safety.
-- \`openai-codex/gpt-6.1-terra\` and \`zai/glm-5.3-flash\`: both eligible
-  for routine implementation with clear checks and screenshot-guided UI
-  work. Choose based on task fit. Terra is also an option for bounded
-  document analysis.
-- \`openai-codex/gpt-6.2-sol\` and \`zai/glm-5.4\`: both eligible for complex
-  repository investigation, implementation, and debugging. Choose based
-  on task fit.
-- \`openai-codex/gpt-6.3-astra\`: difficult synthesis across conflicting
-  evidence, or consequential architectural and compatibility judgments
-  that tests alone cannot settle.`;
-
-export function applyDelegationPolicy(
+export async function applyDelegationPolicy(
   options: Pick<NormalizedBuildSystemPromptOptions, "selectedTools" | "hiddenTools" | "sections">,
   nested: boolean,
-): void {
+): Promise<void> {
   if (!options.selectedTools.includes("Agent") || options.hiddenTools.includes("Agent")) {
     delete options.sections.delegation;
     return;
+  }
+
+  const path = join(getAgentDir(), "subagent-models.md");
+  let modelGuidance = "";
+  try {
+    modelGuidance = (await readFile(path, "utf8")).trim();
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+      console.warn(`[pi-subagents] Cannot read ${path}: ${error}`);
+    }
   }
 
   const workflow = nested
@@ -40,9 +36,8 @@ export function applyDelegationPolicy(
 
   options.sections.delegation = `Use Agent for matching specialties, independent parallel tasks or context-heavy work. Don't duplicate delegated work. Verify edits before reporting them.
 ${workflow}
-Consider your current model and the alternatives below. Delegate when another model's strengths justify the handoff; keep trivial work inline.
-
-${modelGuidance}`;
+Consider your current model. Delegate when another model's strengths justify the handoff; keep trivial work inline.`;
+  if (modelGuidance) options.sections.delegation += `\n\n${modelGuidance}`;
 }
 
 export function getParentInstructions(ctx: Pick<ExtensionContext, "getSystemPrompt" | "sessionManager">): string {

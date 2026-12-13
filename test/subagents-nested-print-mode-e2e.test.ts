@@ -17,6 +17,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { getCurrentSystemPrompt, getCurrentTools, type ToolCall, type TranscriptContext } from "@earendil-works/pi-ai";
+import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { registerAgents } from "../src/agent-types.js";
 import { loadCustomAgents } from "../src/custom-agents.js";
@@ -139,7 +140,10 @@ async function runWithAgents(
     // Pinned faux: every case here scripts exact tool calls, so the pre-publish
     // smoke's global `PI_E2E_LIVE=1` must not swap a real model in.
     live: false,
-    beforeRun: () => registerAgents(loadCustomAgents(cwd)),
+    beforeRun: () => {
+      writeFileSync(join(getAgentDir(), "subagent-models.md"), "# Test model choices");
+      registerAgents(loadCustomAgents(cwd));
+    },
   });
   return { run, cwd };
 }
@@ -239,8 +243,9 @@ describe("PR #164 nested agents through the real print-mode boundary", () => {
     const nested = prompts.get("level_one-child");
     expect(nested).toContain("Collect background results");
     expect(nested).not.toContain("Background completion is announced");
-    expect(nested?.match(/# Subagent models/g)).toHaveLength(1);
-    expect(prompts.get("level_two-child")).not.toMatch(/<delegation>|# Subagent models/);
+    expect(prompts.get("root-depth")).toContain("# Test model choices");
+    expect(nested?.match(/# Test model choices/g)).toHaveLength(1);
+    expect(prompts.get("level_two-child")).not.toMatch(/<delegation>|# Test model choices/);
   });
 
   it("holds a background child while it performs real nested delegation", async () => {
