@@ -44,7 +44,7 @@ Or load directly for development:
 pi -e ./src/index.ts
 ```
 
-Requires pi **1.4.0 or newer**. Development dependencies pin Pi 1.4.0 as the tested baseline; host `peerDependencies` remain `*`, so npm does not enforce that minimum. CI checks both that baseline and the latest Pi release.
+Requires Pi **1.10.0 or newer**. CI checks both the pinned 1.10.0 baseline and the latest Pi release.
 
 ### Other hosts
 
@@ -241,9 +241,9 @@ Group completions render each agent as a separate block. The LLM receives struct
 
 | Type | Tools | Model | Prompt Mode | Description |
 |------|-------|-------|-------------|-------------|
-| `general-purpose` | all 7 | inherit | `append` (parent twin) | Inherits the parent's full system prompt — same rules, CLAUDE.md, project conventions |
+| `general-purpose` | all 7 | inherit | `append` | Inherits parent instructions and project conventions |
 
-The `general-purpose` agent is a **parent twin** — it receives the parent's entire system prompt plus a sub-agent context bridge, so it follows the same rules the parent does. Search and plan in the main session for short tasks, or delegate a focused search or planning brief to `general-purpose`.
+The `general-purpose` agent inherits the parent’s instructions, including project files and custom sections. Pi supplies the child’s own tool declarations, skills, model, working directory and MCP context instead of copying the parent’s runtime sections. If the effective prompt is opaque or differs from the recorded sections, the entire prompt is inherited to avoid losing instructions.
 
 The built-in agent can be **ejected** (`/agents` → select agent → Eject) to export its definition as a `.md` file, **overridden** with `.pi/agents/general-purpose.md`, or **disabled** per-project with `enabled: false` frontmatter.
 
@@ -314,7 +314,7 @@ All fields are optional — sensible defaults for everything.
 | `output_transcript` | `true` (or `subagents.json` `outputTranscript`) | Write this subagent's `.output` transcript; when set, overrides the `subagents.json` `outputTranscript` default. Set `false` to write no transcript file or path. Governs only the transcript — independent of `persist_session`, `isolation: worktree`, and `memory:` |
 | `session_dir` | pi default | Optional session directory when `persist_session: true`; omitted uses pi's normal session location, and relative paths resolve from the agent cwd. A session outside the parent's session directory (this override, or `isolation: worktree`) is listed separately, so it shows as a root instead of nesting |
 | `allowed_subagents` | none | Opt in to scoped nested `Agent`, `get_subagent_result`, and `steer_subagent` tools. Omitted / empty / `none` / `false` = no nesting; `all` (or `"*"` / `true`) = any enabled agent; comma-separated list = only those agent types |
-| `prompt_mode` | `replace` | `replace`: body is the full system prompt (no AGENTS.md / CLAUDE.md inheritance). `append`: body appended to parent's prompt (agent acts as a "parent twin" — inherits parent's AGENTS.md / CLAUDE.md) |
+| `prompt_mode` | `replace` | `replace`: body is the full system prompt (no AGENTS.md / CLAUDE.md inheritance). `append`: body follows inherited parent instructions, including AGENTS.md / CLAUDE.md. |
 | `inherit_context` | `false` | Fork parent conversation into agent |
 | `run_in_background` | — | Pin this agent to background (`true`) or foreground (`false`). Omit to follow `backgroundByDefault` |
 | `isolated` | `false` | Hermetic specialist mode: forces `extensions: false` + `skills: false` + drops `ext:` selectors. Only built-in tools. Distinct from `isolation: worktree` (filesystem) |

@@ -27,7 +27,8 @@ import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { parseFrontmatter } from "@earendil-works/pi-coding-agent";
+import { getCurrentSystemPrompt } from "@earendil-works/pi-ai";
+import { parseFrontmatter, SessionManager } from "@earendil-works/pi-coding-agent";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { runAgent } from "../src/agent-runner.js";
 import { getAgentConfig, registerAgents } from "../src/agent-types.js";
@@ -97,7 +98,7 @@ describe("ext: / tools: scoping — template-driven e2e (real pi-mono, headless)
     rmSync(hermeticDir, { recursive: true, force: true });
   });
 
-  async function runScenario(agentName: string): Promise<{ active: string[]; prompt: string }> {
+  async function runScenario(agentName: string, forcedPrompt?: string): Promise<{ active: string[]; prompt: string }> {
     const model = faux.getModel();
     const modelRegistry: any = {
       find: () => model,
@@ -109,10 +110,22 @@ describe("ext: / tools: scoping — template-driven e2e (real pi-mono, headless)
       registerProvider: () => {},
       unregisterProvider: () => {},
     };
-    // cwd = fixtures dir so the templates' relative extensions: paths resolve.
-    // getSystemPrompt returns a distinctive marker so prompt_mode: append can be
-    // proven to inherit the parent prompt.
-    const ctx: any = { cwd: FIXTURES_DIR, getSystemPrompt: () => PARENT_PROMPT, isProjectTrusted: () => true, model, modelRegistry };
+    const sessionManager = SessionManager.inMemory(FIXTURES_DIR);
+    sessionManager.appendMessage({
+      role: "system", timestamp: 1, content: "",
+      sections: {
+        preamble: PARENT_PROMPT, project_context: "PROJECT_RULE", policy: "OLD_POLICY",
+        tools: "STALE_TOOLS", skills: "STALE_SKILLS", cwd: "STALE_CWD", model: "STALE_MODEL",
+        session_model: "STALE_SESSION", codemode: "STALE_CODEMODE", mcp_servers: "STALE_MCP",
+      },
+    });
+    sessionManager.appendMessage({
+      role: "system", timestamp: 2, content: "", sections: { policy: "CURRENT_POLICY" },
+    });
+    const ctx = {
+      cwd: FIXTURES_DIR, sessionManager, isProjectTrusted: () => true, model, modelRegistry,
+      getSystemPrompt: () => forcedPrompt ?? getCurrentSystemPrompt(sessionManager.buildSessionProjection().messages),
+    };
     const pi: any = { exec: async () => ({ code: 1, stdout: "", stderr: "" }) };
 
     // Mirror production: the caller resolves frontmatter-locked fields (isolated,
@@ -123,7 +136,7 @@ describe("ext: / tools: scoping — template-driven e2e (real pi-mono, headless)
     let active: string[] = [];
     let prompt = "";
     try {
-      await runAgent(ctx, agentName, "go", {
+      await runAgent(ctx as Parameters<typeof runAgent>[0], agentName, "go", {
         pi,
         model,
         cwd: FIXTURES_DIR,
@@ -158,6 +171,18 @@ describe("ext: / tools: scoping — template-driven e2e (real pi-mono, headless)
       expect(cfg, `template "${s.name}" did not register (parse error or name mismatch?)`).toBeDefined();
       expect(cfg?.name).toBe(s.name);
     }
+  });
+
+  it("inherits current instructions but not parent runtime sections", async () => {
+    const { prompt } = await runScenario("prompt-mode-append");
+    expect(prompt).toContain([PARENT_PROMPT, "PROJECT_RULE", "CURRENT_POLICY"].join("\n\n"));
+    expect(prompt).not.toContain("STALE_");
+  });
+
+  it("keeps an effective prompt that differs from the recorded sections intact", async () => {
+    const forced = "Custom instructions\n\n<skills>Keep this literal example</skills>";
+    const { prompt } = await runScenario("prompt-mode-append", forced);
+    expect(prompt).toContain(forced);
   });
 
   it.each(SCENARIOS)(
