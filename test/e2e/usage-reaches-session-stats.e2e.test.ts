@@ -1,6 +1,5 @@
-import { SessionManager } from "@earendil-works/pi-coding-agent";
+import { ModelRuntime, SessionManager } from "@earendil-works/pi-coding-agent";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import * as backend from "../helpers/pi-ai.js";
 import { agentCall, routeBySession, runPrintMode } from "../helpers/print-mode-runner.js";
 
 vi.setConfig({ testTimeout: 30_000 });
@@ -15,9 +14,9 @@ describe("subagent usage in a real Pi session", () => {
   ])("background=$background, reportUsage=$reportUsage", async ({ background, reportUsage }) => {
     // Faux overwrites scripted usage with a zero-cost estimate. Price the provider response
     // before either Pi session sees it, leaving the actual token counts intact.
-    const streamSimple = backend.streamSimple;
-    vi.spyOn(backend, "streamSimple").mockImplementation((model, context, options) => {
-      const stream = streamSimple(model, context, options);
+    const streamSimple = ModelRuntime.prototype.streamSimple;
+    vi.spyOn(ModelRuntime.prototype, "streamSimple").mockImplementation(function (this: ModelRuntime, ...args) {
+      const stream = streamSimple.apply(this, args);
       const push = stream.push.bind(stream);
       stream.push = (event) => {
         if (event.type === "done") {

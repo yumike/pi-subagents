@@ -29,9 +29,11 @@ Do not turn static findings below into policy changes without a reproducer.
   as expected. After restoration the full check passed (1,790 passed, 4 skipped).
   One earlier full run missed overlap in the 120 ms foreground concurrency control;
   both cases passed separately and on rerun. No timing changes were made.
-- [ ] Audit `test/helpers/faux-model-backend.ts` and callers separately. Remove
-  ignored modelRegistry options only where the SDK takes modelRuntime. Exercise
-  a child with a parent-registered provider, not just a mock.
+- [x] Replace the dual registry/runtime mock and global provider with a native
+  faux provider registered on a real ModelRuntime with in-memory credentials.
+  Use modelRuntime for SDK session creation and ModelRegistry on extension
+  contexts. An isolated child returned the scripted answer; disabling runtime
+  forwarding failed that check even though the facade identity test passed.
 
 ### 2. Report native usage, once, to the owning session
 
@@ -64,8 +66,8 @@ A separate temporary probe used a mocked runner for an aborted RPC spawn, a
 failed direct mention and a scheduled run; each produced one immediate entry.
 Shutdown and replacement are tested at the extension handler boundary, not by
 switching a live TUI. Entries arriving after disposal are not persisted.
-The existing test helper still passes an obsolete modelRegistry option; the
-source typecheck does not cover test files. See iteration 1.
+Iteration 1 removed the obsolete modelRegistry session option. The source
+typecheck excludes tests, so check changed test files separately.
 
 ### 3. Verify caller scope and child lifecycle before reducing guards
 

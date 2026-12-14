@@ -16,22 +16,19 @@
  *     (fires after construction, before any prompt) and assert what the LLM
  *     would actually be allowed to call.
  *
- * No network/LLM: a faux Model object satisfies `createAgentSession`'s `model`
- * param, and we never depend on a turn completing — the assertion is on the
- * gated tool set, which is fixed at construction. (Driving a live faux model
- * through `session.prompt()` is intentionally avoided: under Vite the faux
- * provider registers in a different `pi-ai` module instance than the one
- * pi-coding-agent streams through, which is brittle and orthogonal to gating.)
+ * The runtime-local provider lets the turn complete without network access.
  */
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { fauxAssistantMessage } from "@earendil-works/pi-ai/providers/faux";
+import { type ExtensionAPI, type ExtensionContext, ModelRegistry } from "@earendil-works/pi-coding-agent";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { extensionCanonicalName, runAgent } from "../src/agent-runner.js";
 import { registerAgents } from "../src/agent-types.js";
 import type { AgentConfig } from "../src/types.js";
-import { registerFauxProvider } from "./helpers/pi-ai.js";
+import { fauxModelBackend } from "./helpers/faux-model-backend.js";
 
 // These tests spin up the REAL pi-mono runtime (loader + dynamic extension
 // import + session construction), so a cold first run under full-suite CPU
@@ -44,23 +41,15 @@ const FIXTURE = resolve(fileURLToPath(new URL("./fixtures/e2e-probe-ext.mjs", im
 const EXT_TOOL = "e2e_probe";
 const BUILTINS = ["read", "bash", "edit", "write", "grep", "find", "ls"];
 
-/** Minimal `pi` stub — `detectEnv` only needs `exec` (returns non-git). */
-function makePi() {
-  return { exec: async () => ({ code: 1, stdout: "", stderr: "" }) } as any;
-}
-
 describe("agent-runner end-to-end (real pi-mono session + real extension)", () => {
   let cwd: string;
-  let faux: ReturnType<typeof registerFauxProvider>;
 
   beforeEach(() => {
     cwd = mkdtempSync(join(tmpdir(), "subagents-e2e-"));
-    // Only used as a valid Model object for createAgentSession; we never rely
-    // on it actually streaming (we assert on the pre-prompt gated tool set).
-    faux = registerFauxProvider({ provider: "faux", models: [{ id: "faux-1", contextWindow: 200_000 }] });
+    vi.stubEnv("PI_CODING_AGENT_DIR", cwd);
   });
   afterEach(() => {
-    faux.unregister();
+    vi.unstubAllEnvs();
     rmSync(cwd, { recursive: true, force: true });
   });
 
@@ -88,32 +77,20 @@ describe("agent-runner end-to-end (real pi-mono session + real extension)", () =
         ],
       ]),
     );
-    const model = faux.getModel();
-    const modelRegistry: any = {
-      find: () => model,
-      getAll: () => [model],
-      getAvailable: () => [model],
-      hasConfiguredAuth: () => true,
-      isUsingOAuth: () => false,
-      getApiKeyAndHeaders: async () => ({ apiKey: "faux", headers: {} }),
-      registerProvider: () => {},
-      unregisterProvider: () => {},
-    };
-    const ctx: any = { cwd, getSystemPrompt: () => "PARENT", isProjectTrusted: () => true, model, modelRegistry };
+    const { faux, model, modelRuntime } = await fauxModelBackend();
+    faux.setResponses([fauxAssistantMessage("done")]);
+    const ctx = {
+      cwd, getSystemPrompt: () => "PARENT", isProjectTrusted: () => true, model, modelRegistry: new ModelRegistry(modelRuntime),
+    } as ExtensionContext;
 
     let active: string[] = [];
-    try {
-      await runAgent(ctx, "e2e", "go", {
-        pi: makePi(),
-        model,
-        onSessionCreated: (s) => {
-          active = s.getActiveToolNames();
-        },
-      });
-    } catch {
-      // A no-op/erroring prompt turn is fine — the gated tool set is fixed at
-      // construction, which `onSessionCreated` already captured.
-    }
+    const result = await runAgent(ctx, "e2e", "go", {
+      pi: { exec: async () => ({ code: 1, stdout: "", stderr: "" }) } as unknown as ExtensionAPI,
+      model,
+      onSessionCreated: s => { active = s.getActiveToolNames(); },
+    });
+    result.session.dispose();
+    expect(result.failure).toBeUndefined();
     return active;
   }
 
