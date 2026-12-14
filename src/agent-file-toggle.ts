@@ -123,23 +123,18 @@ function splitFrontmatter(content: string):
   return { lines, index, eol: lines[0].endsWith("\r\n") ? "\r\n" : "\n" };
 }
 
-/**
- * Does the loader consider this file disabled?
- *
- * Detection is a READ operation, so it asks the same parser the loader uses
- * rather than mirroring it with a regex — that mirror has to be right about
- * YAML's boolean spellings (`False`, `FALSE`, a trailing `# comment`, a quoted
- * key) *and* about pi's fence scan, which closes the block on any line starting
- * `---` and so ends it early on `----`. A throw means the file is already
- * unparseable, which is what the loader sees too: it skips the agent, so there
- * is no "disabled" state to report.
- */
-export function isDisabledContent(content: string): boolean {
+// An invalid edit is not an enabled profile. Keep parse failures distinct from
+// the default (enabled when the key is absent).
+function readEnabledState(content: string): boolean | undefined {
   try {
-    return parseFrontmatter<Record<string, unknown>>(content).frontmatter.enabled === false;
+    return parseFrontmatter<Record<string, unknown>>(content).frontmatter.enabled !== false;
   } catch {
-    return false;
+    return undefined;
   }
+}
+
+export function isDisabledContent(content: string): boolean {
+  return readEnabledState(content) === false;
 }
 
 /**
@@ -161,14 +156,7 @@ export function disableInContent(content: string): { content: string; outcome: D
   return isDisabledContent(updated) ? { content: updated, outcome: "disabled" } : { content, outcome: "unsupported" };
 }
 
-/**
- * Remove `enabled: false` from a file's frontmatter, wherever it appears in the
- * block — the loader honors the key at any position, so the two must agree or a
- * hand-authored agent can be disabled and never re-enabled.
- *
- * `changed` is false when the key wasn't found, so the caller can avoid
- * reporting "Enabled <name>" for a write that did nothing.
- */
+/** Only commit a line edit if Pi can load the result as enabled. */
 export function enableInContent(content: string): { content: string; changed: boolean } {
   const block = splitFrontmatter(content);
   if (!block || !isDisabledContent(content)) return { content, changed: false };
@@ -177,7 +165,9 @@ export function enableInContent(content: string): { content: string; changed: bo
   // Remove plain flags so built-in stubs become empty; keep hand-authored comments.
   if (/^enabled:[ \t]+false[ \t]*\r?\n$/.test(lines[index])) lines.splice(index, 1);
   else lines[index] = lines[index].replace(ENABLED_BOOLEAN, "$1true");
-  return { content: lines.join(""), changed: true };
+  // In flow YAML, a matching line can belong to a multiline string.
+  const updated = lines.join("");
+  return readEnabledState(updated) === true ? { content: updated, changed: true } : { content, changed: false };
 }
 
 /** Is this the empty stub `/agents` writes when disabling a built-in default? */

@@ -54,6 +54,15 @@ describe("enableInContent", () => {
     expect(loaderSeesDisabled(content)).toBe(false);
   });
 
+  it.each([
+    '{description: "test\nenabled: FALSE\nend", enabled: false}',
+    "{description: Scout,\nenabled: false\n, tools: read}",
+  ])("leaves complex YAML intact when the edit would not enable a valid profile: %s", yaml => {
+    const content = `---\n${yaml}\n---\nBody`;
+    expect(loaderSeesDisabled(content)).toBe(true);
+    expect(enableInContent(content)).toEqual({ content, changed: false });
+  });
+
   it("reports changed: false when there is nothing to strip", () => {
     const { content, changed } = enableInContent(ENABLED);
     expect(changed).toBe(false);

@@ -131,6 +131,9 @@ typecheck excludes tests, so check changed test files separately.
 - [x] A throwing completion callback cannot prevent queue drain. Verified
   cancellation during bind with a second background agent waiting for the slot.
 
+- [x] Reparse the proposed enable edit. Leave the file untouched when the
+  matched line belongs to a string or removal would produce invalid YAML.
+
 ## Boundaries
 
 Keep the cancellable completion outbox, consumption handshake, RPC v2, scheduled
