@@ -67,6 +67,11 @@ async function boot(options: { join?: string; maxConcurrent?: number; sessionSta
   if (options.sessionStart !== false) await b.lifecycle.get("session_start")({}, parentCtx);
   shutdown = () => b.lifecycle.get("session_shutdown")();
 
+  const beforeStart = () => b.lifecycle.get("before_agent_start")({
+    type: "before_agent_start",
+    systemPromptOptions: { selectedTools: [], hiddenTools: [], sections: {} },
+  }, parentCtx);
+
   const beforeSettle = async (outcome: AgentActivityOutcome = "completed", canContinue = false, entries: SessionBoundaryDraft[] = []) => {
     const boundary: AgentBeforeSettleEventResult | undefined = await b.lifecycle.get("agent_before_settle")?.({
       type: "agent_before_settle", entries, continue: false,
@@ -80,14 +85,14 @@ async function boot(options: { join?: string; maxConcurrent?: number; sessionSta
   };
 
   return {
-    ...b, bus, parentCtx, followUps, delivered, beforeSettle,
+    ...b, bus, parentCtx, followUps, delivered, beforeStart, beforeSettle,
     requests: () => requests,
     notifications: () => delivered.filter((m): m is Message => "customType" in m && m.customType === "subagent-notification"),
     setBusy: (value: boolean) => { busy = value; },
     async start() {
       busy = true;
       requests++;
-      await b.lifecycle.get("before_agent_start")?.({ type: "before_agent_start" }, parentCtx);
+      await beforeStart();
       await b.lifecycle.get("agent_start")?.({ type: "agent_start" }, parentCtx);
     },
     async endLowLevel() {
@@ -327,7 +332,7 @@ describe("deferred background completion notifications", () => {
     const complete = pendingRun();
     const b = await boot();
     b.setBusy(true);
-    await b.lifecycle.get("before_agent_start")({}, b.parentCtx);
+    await b.beforeStart();
     b.setBusy(false);
     await b.spawn();
     await complete();

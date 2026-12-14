@@ -390,7 +390,7 @@ export default function (pi: ExtensionAPI) {
   pi.on("before_agent_start", (event, ctx) => {
     currentCtx = ctx;
     completionOutbox.start();
-    if (event.systemPromptOptions) return applyDelegationPolicy(event.systemPromptOptions, false);
+    return applyDelegationPolicy(event.systemPromptOptions, false);
   });
   pi.on("agent_start", (_event, ctx) => {
     currentCtx = ctx;

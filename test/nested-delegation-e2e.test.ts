@@ -19,7 +19,7 @@
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { fauxToolCall, getCurrentTools, type TranscriptContext } from "@earendil-works/pi-ai";
+import { fauxToolCall, getCurrentSystemMessage, getCurrentTools, type TranscriptContext } from "@earendil-works/pi-ai";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { registerAgents } from "../src/agent-types.js";
 import { loadCustomAgents } from "../src/custom-agents.js";
@@ -100,6 +100,7 @@ describe("nested delegation e2e (real pi-mono, faux model)", () => {
     const worker = join(cwd, ".pi", "agents", "worker.md");
     writeFileSync(worker, "---\ndescription: Worker\ntools: write\nextensions: false\n---\nDo the work.\n");
     const toolsSeen = new Map<string, string[]>();
+    const policies = new Map<string, string | null | undefined>();
 
     const respond = (context: TranscriptContext): FauxReply => {
       const text = firstUserText(context);
@@ -108,12 +109,14 @@ describe("nested delegation e2e (real pi-mono, faux model)", () => {
       // Leaf: no nested tools (it never opted in) — just answer.
       if (text.includes("Do the leaf work")) {
         toolsSeen.set("worker", names);
+        policies.set("worker", getCurrentSystemMessage(context.messages)?.sections?.delegation);
         return WORKER_MARKER;
       }
 
       // Middle: opted in, so pi must have admitted the injected Agent tool.
       if (text.includes("Delegate this downward")) {
         toolsSeen.set("orchestrator", names);
+        policies.set("orchestrator", getCurrentSystemMessage(context.messages)?.sections?.delegation);
         // Narrow the worker after the parent has loaded its registry.
         writeFileSync(worker, "---\ndescription: Worker\ntools: read\nextensions: false\n---\nDo the work.\n");
         const alreadySpawned = context.messages.some(
@@ -139,6 +142,7 @@ describe("nested delegation e2e (real pi-mono, faux model)", () => {
 
       // Top-level parent.
       toolsSeen.set("parent", names);
+      policies.set("parent", getCurrentSystemMessage(context.messages)?.sections?.delegation);
       const spawned = context.messages.some(
         (m) => m.role === "toolResult" && (m as { toolName?: string }).toolName === "Agent",
       );
@@ -177,6 +181,10 @@ describe("nested delegation e2e (real pi-mono, faux model)", () => {
     // The leaf never opted in, so it must not have them.
     expect(toolsSeen.get("worker")).toEqual(["read"]);
     expect(toolsSeen.get("worker")).not.toContain("Agent");
+
+    expect(policies.get("parent")).toContain("For broad exploration");
+    expect(policies.get("orchestrator")).toContain("Delegate only to allowed types");
+    expect(policies.get("worker")).toBeUndefined();
 
     // Two hops home: worker → orchestrator → parent.
     expect(run.responseText).toContain(WORKER_MARKER);

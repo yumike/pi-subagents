@@ -111,10 +111,10 @@ source typecheck does not cover test files. See iteration 1.
 - [x] Use Pi parseFrontmatter directly. Real-file and toggle tests cover BOM,
   CRLF, explicit enabled flags, comments, unsafe YAML and quoted wildcards.
   Eject round trips retain ext: restrictions and max_turns: 0.
-- [ ] before_agent_start.systemPromptOptions is required. Remove obsolete presence
-  checks after testing real events. Keep effective prompt projection, section
-  order, hidden-tool checks and fallback on mismatched reload history. Base
-  options are not the effective prompt. Keep skill preload symlink restrictions.
+- [x] Use required before_agent_start.systemPromptOptions directly. A real Pi
+  session chain checks the provider-visible delegation section at all three
+  levels. Keep hidden-tool checks, effective prompt projection, reload order
+  and mismatch fallback, and the stricter skill preload symlink policy.
 - [ ] Align production and test schema imports with typebox v1. The Pi loader
   aliases @sinclair/typebox to typebox, while direct tests install 0.34.49.
   Compare generated schemas and validation behavior for Agent and nested tools
