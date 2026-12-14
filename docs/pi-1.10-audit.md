@@ -83,9 +83,10 @@ tests over refactoring. Split unrelated fixes.
 - [x] Reproduced immediate reuse after stop and stale foreground/queued promises.
   Both resume modes now publish the current turn; waitForAll includes stopping
   turns. Regression tests check promise identity before entering the barrier.
-- [ ] Test failed/pending bind during shutdown in `test/child-session-shutdown.test.ts`.
-  Ensure one owner, one shutdown and one dispose. Keep explicit shutdown: bare
-  dispose does not deliver it. Only then factor common spawn/resume callbacks.
+- [x] Reproduced failed binding and interrupted creation/binding in
+  `test/child-session-bind.test.ts`. The runner closes unpublished sessions;
+  the manager closes retained sessions and bounds the wait for startup cleanup.
+  Both use explicit shutdown before disposal. Resume callbacks are shared.
 
 ### 4. Simplify session setup and model selection
 

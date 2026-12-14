@@ -2713,13 +2713,18 @@ describe.each(["spawn", "resume"] as const)("agent-runner %s observer cleanup", 
     const onTurnEnd = vi.fn();
     const options = { signal: controller.signal, onTurnEnd };
 
-    const result = mode === "spawn"
-      ? await runAgent(ctx, "Explore", "go", { pi, ...options })
-      : await resumeAgent(session as never, "go", { type: "Explore", ...options });
+    if (mode === "spawn") {
+      createAgentSession.mockClear();
+      await expect(runAgent(ctx, "Explore", "go", { pi, ...options })).rejects.toBe(controller.signal.reason);
+      expect(createAgentSession).not.toHaveBeenCalled();
+      expect(onTurnEnd).not.toHaveBeenCalled();
+      return;
+    }
+    const result = await resumeAgent(session as never, "go", { type: "Explore", ...options });
 
     expect(session.prompt).not.toHaveBeenCalled();
     expect(onTurnEnd).not.toHaveBeenCalled();
-    expect("responseText" in result ? result.responseText : result.text).toBe("");
+    expect(result.text).toBe("");
     expect(result.failure).toBeUndefined();
     expect(result).toMatchObject({ aborted: false, steered: false });
     expect(listeners).toHaveLength(0);
