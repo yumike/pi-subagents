@@ -115,11 +115,11 @@ source typecheck does not cover test files. See iteration 1.
   session chain checks the provider-visible delegation section at all three
   levels. Keep hidden-tool checks, effective prompt projection, reload order
   and mismatch fallback, and the stricter skill preload symlink policy.
-- [ ] Align production and test schema imports with typebox v1. The Pi loader
-  aliases @sinclair/typebox to typebox, while direct tests install 0.34.49.
-  Compare generated schemas and validation behavior for Agent and nested tools
-  before changing peer dependencies. Do not remove consumer-facing aliases as
-  part of an SDK cleanup.
+- [x] Use host-provided typebox v1 and pin 1.3.27 for development. Compared
+  nine parent and nested schemas (including both scheduling modes) and 609
+  argument cases against @sinclair/typebox 0.34.49. Parsed JSON schemas and
+  validation outcomes matched across versions; metadata and key order differ.
+  Pi coerces some inputs that Value.Check rejects. Kept consumer aliases.
 
 ## Boundaries
 

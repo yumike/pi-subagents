@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 > **Breaking: Built-in Git worktree management is removed.** See the [migration guide](README.md#migrating-from-built-in-git-worktrees).
 
 ### Changed
+- **Tool schemas and tests now use the same TypeBox v1 as Pi.** Direct consumers should provide `typebox` v1 instead of `@sinclair/typebox`. Tool parameters are unchanged.
 - **Task-aware model and reasoning guidance.** Agent descriptions now encourage choosing a model and reasoning effort for each delegated task rather than routinely matching the parent. Fields remain optional; inheritance and agent-file pin precedence are unchanged.
 - **BREAKING: Operational settings are global and read-only.** The `/agents` Settings UI and `subagents:settings_changed` event are removed; project `.pi/subagents.json` files are ignored without deletion or migration. Manually move wanted preferences into `<getAgentDir()>/subagents.json` (default `~/.pi/agent/subagents.json`); the viewer's `m` toggle now changes only in-memory state until reload or restart.
 - **BREAKING: The Agent tool uses only the compact description.** `toolDescriptionMode` and custom description file lookup are removed; legacy setting values and global/project `agent-tool-description.md` files are ignored, not deleted. You may remove them manually; compact users need no mandatory migration.

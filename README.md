@@ -43,7 +43,7 @@ Or load directly for development:
 pi -e ./src/index.ts
 ```
 
-Requires Pi **1.10.0 or newer**. CI checks both the pinned 1.10.0 baseline and the latest Pi release.
+Requires Pi **1.10.0 or newer**. CI checks both the pinned 1.10.0 baseline and the latest Pi release. Pi supplies the `typebox` v1 peer dependency; no separate install is needed when using Pi.
 
 ### Other hosts
 
