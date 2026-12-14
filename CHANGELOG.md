@@ -10,9 +10,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 > **Breaking: Built-in Git worktree management is removed.** See the [migration guide](README.md#migrating-from-built-in-git-worktrees).
 
 ### Changed
+- **Tool schemas and tests now use the same TypeBox v1 as Pi.** Direct consumers should provide `typebox` v1 instead of `@sinclair/typebox`. Tool parameters are unchanged.
 - **Task-aware model and reasoning guidance.** Agent descriptions now encourage choosing a model and reasoning effort for each delegated task rather than routinely matching the parent. Fields remain optional; inheritance and agent-file pin precedence are unchanged.
 - **BREAKING: Operational settings are global and read-only.** The `/agents` Settings UI and `subagents:settings_changed` event are removed; project `.pi/subagents.json` files are ignored without deletion or migration. Manually move wanted preferences into `<getAgentDir()>/subagents.json` (default `~/.pi/agent/subagents.json`); the viewer's `m` toggle now changes only in-memory state until reload or restart.
 - **BREAKING: The Agent tool uses only the compact description.** `toolDescriptionMode` and custom description file lookup are removed; legacy setting values and global/project `agent-tool-description.md` files are ignored, not deleted. You may remove them manually; compact users need no mandatory migration.
+- **BREAKING: Subagent tools no longer return `toolResult.usage`.** With `reportUsage` enabled (still off by default), `pi.appendUsage` records each nonzero child assistant message immediately instead of pooling spend for the next tool result. Consumers should subscribe to `subagents:usage`; event payloads and cost displays are unchanged.
 
 ### Removed
 - **BREAKING: Scripted subagent workflows.** `SubagentWorkflow`, its run inspector, `workflowsEnabled`, and `--subagents-workflow-file` are removed. Existing scripts cannot run through this extension; use regular `Agent` calls or another orchestration tool instead.
@@ -21,6 +23,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Git worktree creation, automatic commits, and cleanup.** Legacy worktree requests are rejected, not silently redirected. Remove `isolation`, `worktreeIsolation`, and worktree cleanup hooks; manage separate checkouts yourself and start Pi there or use the existing programmatic `cwd` option. `isolated` is unchanged.
 
 ### Fixed
+- **Top-level RPC and registry spawns ignore `nestedProfile`.** Callers cannot replace the registered agent's tool and isolation policy through this internal field.
+- **Queue progress survives completion-reporting failures.** Cancelling an agent during startup no longer strands queued work if its completion callback throws.
+- **Enabling an agent validates the edited YAML before writing.** A line inside a multiline description cannot be mistaken for the top-level flag.
+- **Resume waits for exclusive session access.** A retry while the stopped turn is still settling is rejected. `waitForAll()` tracks the current turn even on foreground resume instead of repeatedly awaiting a finished one.
+- **Agent toggles no longer duplicate an explicit `enabled: true`.** The editor preserves inline comments, BOM and CRLF, and leaves unsupported YAML untouched.
+- **Generated profiles quote wildcard lists.** Eject also retains `ext:` restrictions and an explicit unlimited turn budget (`max_turns: 0`).
+- **Startup reads global settings once.** A malformed file now produces one warning, and disabling default agents no longer scans custom profiles twice.
+- **Model scope follows current provider availability.** Switching registries or signing in or out no longer reuses matches from an earlier check. Invalid non-string settings entries are ignored.
+- **Mentions fall back to a direct start if the clone's Agent call is refused.** Accepted work is never retried after a later error. Mentioned agents deliver results in the background even when their profile defaults to foreground.
+- **Extension tool permissions follow the active provider.** A same-named tool from another extension or a shadowed built-in can no longer bypass an `ext:` allowlist. Calls are checked again after late registrations.
+- **Unknown tool names no longer broaden isolated profiles.** Pi selectors such as `b*` or `+read` could enable unrequested tools, even a denied shell. Invalid names now warn and grant nothing.
+- **Nested agents use the profile approved at dispatch.** A stale or same-named profile in the shared registry can no longer replace the child's tools, extensions or prompt.
+- **Interrupted child startup now releases extension resources.** If setup fails or is cancelled before handoff, the runner sends `session_shutdown` before disposal and never starts the prompt. Quit waits up to three seconds for cleanup.
 - **CI compatibility with current Pi.** The conversation viewer accepts read-only rendered lines.
 - **Consumed background-agent results no longer queue redundant parent turns while the parent is busy.** Individual and grouped completions keep their 200 ms hold, then remain cancellable until a normal settlement boundary rechecks consumption and run identity. Unread results still wake the parent; Escape and exhausted provider errors retain already-held notifications for the next activity instead of immediately restarting it. Notification content is unchanged.
 

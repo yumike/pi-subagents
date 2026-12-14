@@ -20,7 +20,7 @@
  * Headless: a faux Model object satisfies createAgentSession; we assert on the
  * pre-prompt gated tool set captured at onSessionCreated, so no LLM/network is
  * involved. cwd is the fixtures dir so the templates' relative `extensions:`
- * paths resolve and the .mjs fixtures can import `@sinclair/typebox` from the
+ * paths resolve and the .mjs fixtures can import `typebox` from the
  * repo's node_modules.
  */
 import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
@@ -28,13 +28,14 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { getCurrentSystemPrompt } from "@earendil-works/pi-ai";
-import { parseFrontmatter, SessionManager } from "@earendil-works/pi-coding-agent";
+import { fauxAssistantMessage } from "@earendil-works/pi-ai/providers/faux";
+import { type ExtensionAPI, type ExtensionContext, ModelRegistry, parseFrontmatter, SessionManager } from "@earendil-works/pi-coding-agent";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { runAgent } from "../src/agent-runner.js";
 import { getAgentConfig, registerAgents } from "../src/agent-types.js";
 import { loadCustomAgents } from "../src/custom-agents.js";
 import { resolveAgentInvocationConfig } from "../src/invocation-config.js";
-import { registerFauxProvider } from "./helpers/pi-ai.js";
+import { fauxModelBackend } from "./helpers/faux-model-backend.js";
 
 // Real pi-mono (loader + dynamic extension import + session construction) — a
 // cold run under full-suite contention can exceed vitest's 5s default.
@@ -70,7 +71,6 @@ describe("ext: / tools: scoping — template-driven e2e (real pi-mono, headless)
   let prevAgentDir: string | undefined;
   let prevHome: string | undefined;
   let hermeticDir: string;
-  let faux: ReturnType<typeof registerFauxProvider>;
 
   beforeAll(() => {
     // Isolate global discovery (getAgentDir / ~/.pi) so the dev's real agents
@@ -81,8 +81,6 @@ describe("ext: / tools: scoping — template-driven e2e (real pi-mono, headless)
     process.env.PI_CODING_AGENT_DIR = hermeticDir;
     process.env.HOME = hermeticDir;
 
-    faux = registerFauxProvider({ provider: "faux", models: [{ id: "faux-1", contextWindow: 200_000 }] });
-
     // Load the templates through the REAL loader (project agents come from
     // <cwd>/.pi/agents → FIXTURES_DIR/.pi/agents) and install them in the
     // registry runAgent reads from.
@@ -90,7 +88,6 @@ describe("ext: / tools: scoping — template-driven e2e (real pi-mono, headless)
   });
 
   afterAll(() => {
-    faux.unregister();
     if (prevAgentDir == null) delete process.env.PI_CODING_AGENT_DIR;
     else process.env.PI_CODING_AGENT_DIR = prevAgentDir;
     if (prevHome == null) delete process.env.HOME;
@@ -99,17 +96,9 @@ describe("ext: / tools: scoping — template-driven e2e (real pi-mono, headless)
   });
 
   async function runScenario(agentName: string, forcedPrompt?: string): Promise<{ active: string[]; prompt: string }> {
-    const model = faux.getModel();
-    const modelRegistry: any = {
-      find: () => model,
-      getAll: () => [model],
-      getAvailable: () => [model],
-      hasConfiguredAuth: () => true,
-      isUsingOAuth: () => false,
-      getApiKeyAndHeaders: async () => ({ apiKey: "faux", headers: {} }),
-      registerProvider: () => {},
-      unregisterProvider: () => {},
-    };
+    const { faux, model, modelRuntime } = await fauxModelBackend();
+    faux.setResponses([fauxAssistantMessage("done")]);
+    const modelRegistry = new ModelRegistry(modelRuntime);
     const sessionManager = SessionManager.inMemory(FIXTURES_DIR);
     sessionManager.appendMessage({
       role: "system", timestamp: 1, content: "",
@@ -122,37 +111,31 @@ describe("ext: / tools: scoping — template-driven e2e (real pi-mono, headless)
     sessionManager.appendMessage({
       role: "system", timestamp: 2, content: "", sections: { policy: "CURRENT_POLICY", delegation: "STALE_DELEGATION" },
     });
-    const ctx = {
+    const ctx: Partial<ExtensionContext> = {
       cwd: FIXTURES_DIR, sessionManager, isProjectTrusted: () => true, model, modelRegistry,
       getSystemPrompt: () => forcedPrompt ?? getCurrentSystemPrompt(sessionManager.buildSessionProjection().messages),
     };
-    const pi: any = { exec: async () => ({ code: 1, stdout: "", stderr: "" }) };
 
     // Mirror production: the caller resolves frontmatter-locked fields (isolated,
     // inherit_context, …) into runAgent options via resolveAgentInvocationConfig.
     // isolated is the one that affects tool gating (forces extensions:false + drops ext:).
-    const resolved = resolveAgentInvocationConfig(getAgentConfig(agentName), { modelFromParams: false } as any);
+    const resolved = resolveAgentInvocationConfig(getAgentConfig(agentName), {});
 
     let active: string[] = [];
     let prompt = "";
-    try {
-      await runAgent(ctx as Parameters<typeof runAgent>[0], agentName, "go", {
-        pi,
-        model,
-        cwd: FIXTURES_DIR,
-        isolated: resolved.isolated,
-        inheritContext: resolved.inheritContext,
-        onSessionCreated: (s) => {
-          // Both fixed at construction (before any prompt turn): the gated tool
-          // set and the effective system prompt (built from prompt_mode + skills).
-          active = s.getActiveToolNames();
-          prompt = s.systemPrompt;
-        },
-      });
-    } catch {
-      // Prompt may error (no live provider) — both observables are captured at
-      // onSessionCreated, before the turn.
-    }
+    const result = await runAgent(ctx as ExtensionContext, agentName, "go", {
+      pi: { exec: async () => ({ code: 1, stdout: "", stderr: "" }) } as unknown as ExtensionAPI,
+      model,
+      cwd: FIXTURES_DIR,
+      isolated: resolved.isolated,
+      inheritContext: resolved.inheritContext,
+      onSessionCreated: s => {
+        active = s.getActiveToolNames();
+        prompt = s.systemPrompt;
+      },
+    });
+    result.session.dispose();
+    expect(result.failure).toBeUndefined();
     return { active, prompt };
   }
 

@@ -35,6 +35,7 @@ For the channel list, the reply envelope, the per-channel snippets and the event
 | `parentAgentId` | Ownership. A forged parent hides your agent under someone else's nested tools |
 | `depth`, `maxSubagentDepth` | The nesting cap is inherited, not declared |
 | `configCwd` | Config-discovery root; only nested launches may set it |
+| `nestedProfile` | Only the owning parent's nested tools can supply a resolved profile. Top-level spawns use the registered type. |
 | `rootSessionId` | Names a transcript directory, so a forged value is a path-traversal primitive |
 | `resumeSessionFile` | Worse: it names a file to **open and replay** as a conversation. Dispatcher only, and only from a path this extension itself recorded |
 | `reclaim` | Bypasses handle allocation, so a forged value would duplicate a live agent's name and make `@handle` ambiguous |
@@ -99,9 +100,11 @@ Two things the table cannot show:
 
 The same predicate scopes the agent lifecycle events: `subagents:started`, `:completed`, `:failed` and `:compacted` return early for nested agents (the manager callbacks in `src/index.ts`). **`subagents:usage` includes all agents**, including nested children and resumed runs. It carries one nonzero message's spend, attributed to the agent that produced it, rather than a lifetime total that includes descendants. A ledger can sum these deltas without double-counting ancestor rollups. `reportUsage` and `showCost` do not gate this event, and emitting it does not change the parent's usage totals.
 
-Metadata comes from the record's invocation snapshot, not each assistant message; model/thinking are not refreshed on resume. Nested records can lack `requestedThinking`. Unknown optional keys are omitted, not present with `undefined`. Only `usage.cost.total` is populated; per-kind costs are zero because their breakdown is not retained. This is a live stream with no persistence or replay.
+If you read `toolResult.usage` from subagent tools, switch to `subagents:usage`. With `reportUsage` enabled, `pi.appendUsage` records the same spend immediately in the parent session, so do not add event deltas to those totals. Session entries use the message's provider and `responseModel ?? model`; event metadata still describes the invocation.
 
-**`subagents:disposed` follows awaited manager teardown at the end of `session_shutdown`, but is not a final-spend barrier.** It is a later flush point than a consumer's own shutdown handler, which may have run before child-session disposal. Existing teardown snapshots retained sessions and bounds child handlers to three seconds; it does not join every active run/resume or close admission to late work. Outstanding usage can be lost when session listeners are removed, and late-admitted work can emit usage after this event. No complete final ledger is guaranteed.
+Event `model` and `thinking` are not refreshed on resume. Nested records can lack `requestedThinking`. Unknown optional keys are omitted, not present with `undefined`. Only `usage.cost.total` is populated; per-kind costs are zero because their breakdown is not retained. This is a live stream with no persistence or replay.
+
+**`subagents:disposed` follows awaited manager teardown at the end of `session_shutdown`, but is not a final-spend barrier.** It is a later flush point than a consumer's own shutdown handler, which may have run before child-session disposal. Teardown waits up to three seconds for retained child shutdown and interrupted session creation or binding; it does not join every active run/resume or close admission to late work. Outstanding usage can be lost when session listeners are removed, and late-admitted work can emit usage after this event. No complete final ledger is guaranteed.
 
 Accumulate usage synchronously and retain the subscription through `subagents:disposed`; unsubscribing in an earlier `session_shutdown` misses it. On quit, flush synchronously (`writeFileSync`, not `fs.promises`): `pi.events.emit` does not await listeners, and Pi exits after shutdown handlers return. The event also occurs on session replacement, but not on `session_before_switch`, which can precede a cancelled switch. See README's [event table](../README.md#events) for payloads.
 
@@ -141,7 +144,7 @@ One related thing that lives nowhere else: on every top-level settle, pi-subagen
 
 | Member | Signature | Notes |
 |---|---|---|
-| `waitForAll()` | `() => Promise<void>` | Resolves when nothing is running. **All** agents, including ones you did not spawn — a shutdown barrier, not a join |
+| `waitForAll()` | `() => Promise<void>` | Waits for queued work, foreground and background turns, including stopped turns still settling. **All** agents, including ones you did not spawn — a shutdown barrier, not a join |
 | `hasRunning()` | `() => boolean` | |
 | `spawn(pi, ctx, type, prompt, options)` | `=> string` | **Is** `spawnTopLevel`, so the strip list above applies identically |
 | `getRecord(id)` | `=> AgentRecord \| undefined` | Filtered through `isTopLevelAgent`, so someone else's child comes back `undefined` rather than leaking |

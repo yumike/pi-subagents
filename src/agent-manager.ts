@@ -19,11 +19,12 @@ import { statSync } from "node:fs";
 import { isAbsolute } from "node:path";
 import type { Model } from "@earendil-works/pi-ai";
 import type { AgentSession, ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { resumeAgent, runAgent, type ToolActivity } from "./agent-runner.js";
+import { type AssistantUsageSource, resumeAgent, runAgent, type ToolActivity } from "./agent-runner.js";
+import { boundedChildTeardown, shutdownChildSession } from "./child-session.js";
 import { assertNoWorktree } from "./invocation-config.js";
 import { assignHandle, handleBase } from "./mention.js";
 import { describeModel } from "./model-resolver.js";
-import type { AgentInvocation, AgentRecord, AgentTombstone, MentionResolution, SubagentType, ThinkingLevel } from "./types.js";
+import type { AgentConfig, AgentInvocation, AgentRecord, AgentTombstone, MentionResolution, SubagentType, ThinkingLevel } from "./types.js";
 import { addUsage, type LifetimeUsage } from "./usage.js";
 
 export type OnAgentComplete = (record: AgentRecord) => void;
@@ -38,7 +39,7 @@ export type OnAgentCompact = (record: AgentRecord, info: CompactionInfo) => void
  * a basis for anything that must not count a message twice — parent-session
  * accounting above all.
  */
-export type OnAgentUsage = (record: AgentRecord, usage: LifetimeUsage) => void;
+export type OnAgentUsage = (record: AgentRecord, delta: LifetimeUsage, source: AssistantUsageSource) => void;
 export type CompactionInfo = { reason: "manual" | "threshold" | "overflow"; tokensBefore: number };
 
 /**
@@ -253,6 +254,7 @@ interface SpawnOptions {
   depth?: number;
   /** Parent agent ID for ownership-scoped nested controls. */
   parentAgentId?: string;
+  nestedProfile?: AgentConfig;
   /** Effective inherited nesting cap for this branch. */
   maxSubagentDepth?: number;
   /** Config-discovery root inherited by nested launches when it differs from the working directory. */
@@ -291,39 +293,9 @@ interface ResumeOptions {
   onStarted?: () => void;
 }
 
-/** Best-effort ceiling on one child's shutdown handlers, so teardown can't strand a quit. */
-const CHILD_SHUTDOWN_TIMEOUT_MS = 3_000;
-
-/**
- * Close the extension lifecycle `runAgent` opened with `bindExtensions`, then dispose.
- *
- * `AgentSession.dispose()` only calls `ExtensionRunner.invalidate()` — pi emits the event
- * itself in `AgentSessionRuntime.dispose()` beforehand, and this is the one place that binds
- * extensions onto a session without going through that path. Without the emit, everything an
- * extension armed in `session_start` leaks once per spawn, and its next tick throws
- * `assertActive()` from a bare timer callback — an uncaughtException that kills pi (#242).
- */
-async function shutdownChildSession(session: AgentSession | undefined): Promise<void> {
-  try {
-    const runner = session?.extensionRunner;
-    // Optional all the way down: on a pi without the getter, or a stubbed session from a
-    // partial `onSessionCreated`, skip the emit — the same degrade as before this fix.
-    if (runner?.hasHandlers?.("session_shutdown")) {
-      // Raced, not awaited outright. `emit` runs every handler serially with no timeout of
-      // its own, and dispose() is reached from pi's own `session_shutdown` with the TUI
-      // already torn down — one hung handler would leave a dead terminal.
-      await Promise.race([
-        runner.emit({ type: "session_shutdown", reason: "quit" }),
-        new Promise<void>(resolve => setTimeout(resolve, CHILD_SHUTDOWN_TIMEOUT_MS).unref()),
-      ]);
-    }
-  } catch { /* a partial session must degrade, not take the teardown down with it */ }
-  // Always, even on timeout: disposal is what this function ultimately exists to do.
-  try { session?.dispose?.(); } catch { /* ignore */ }
-}
-
 export class AgentManager {
   private agents = new Map<string, AgentRecord>();
+  private creatingSessions = new Set<AgentRecord>();
   private cleanupInterval: ReturnType<typeof setInterval>;
   private onComplete?: OnAgentComplete;
   private onStart?: OnAgentStart;
@@ -613,6 +585,7 @@ export class AgentManager {
       thinkingLevel: options.thinkingLevel,
       resumeSessionFile: options.resumeSessionFile,
       nested: options.parentAgentId !== undefined,
+      nestedProfile: options.nestedProfile,
       cwd: customCwd,
       configCwd: options.configCwd ?? (customCwd !== undefined ? ctx.cwd : undefined),
       signal: record.abortController!.signal,
@@ -622,10 +595,10 @@ export class AgentManager {
       },
       onTurnEnd: options.onTurnEnd,
       onTextDelta: options.onTextDelta,
-      onAssistantUsage: (usage) => {
-        addUsage(record.lifetimeUsage, usage);
-        this.onUsage?.(record, usage);
-        options.onAssistantUsage?.(usage);
+      onAssistantUsage: (delta, source) => {
+        addUsage(record.lifetimeUsage, delta);
+        this.onUsage?.(record, delta, source);
+        options.onAssistantUsage?.(delta);
       },
       onCompaction: (info) => {
         record.compactionCount++;
@@ -638,7 +611,9 @@ export class AgentManager {
         depth: record.depth ?? 1,
         maxSubagentDepth: record.maxSubagentDepth,
       },
+      onSessionCreating: () => this.creatingSessions.add(record),
       onSessionCreated: (session) => {
+        this.creatingSessions.delete(record);
         record.session = session;
         // Capture now, while the session object exists: after eviction this
         // path is the only thing that can reopen the conversation, and an
@@ -695,15 +670,15 @@ export class AgentManager {
 
         this.abortOwnedChildren(id);
 
-        this.settleRun(record, true, pool);
+        this.settleRun(record, pool);
         return responseText;
       })
       .catch((err) => {
-        // Don't overwrite status if externally stopped via abort()
+        this.creatingSessions.delete(record);
         if (record.status !== "stopped") {
           record.status = "error";
+          record.error = err instanceof Error ? err.message : String(err);
         }
-        record.error = err instanceof Error ? err.message : String(err);
         record.completedAt ??= Date.now();
 
         this.detachParentAbort(record);
@@ -716,7 +691,7 @@ export class AgentManager {
 
         this.abortOwnedChildren(id);
 
-        this.settleRun(record, false, pool);
+        this.settleRun(record, pool);
         return "";
       });
 
@@ -741,29 +716,16 @@ export class AgentManager {
    * `resultConsumed` set so the callback skips notifications the inline result
    * already delivered.
    *
-   * @param guardCallback swallow a throwing `onComplete` (the success path does;
-   *   the error path historically did not, and keeps not doing so).
-   * @param pool the pool this run was CHARGED TO at start time — passed in, not
-   *   recomputed, so a mid-run change to `maxConcurrentForeground` can't make
-   *   the release disagree with the acquire.
+   * @param pool the pool charged at startup, even if its limit has since changed.
    */
-  private settleRun(record: AgentRecord, guardCallback: boolean, pool: Pool | undefined): void {
+  private settleRun(record: AgentRecord, pool: Pool | undefined): void {
+    record.stopping = false;
     if (!record.isBackground) record.resultConsumed = true;
     if (pool === "background") this.runningBackground--;
     else if (pool === "foreground") this.runningForeground--;
 
-    if (guardCallback) {
-      try { this.onComplete?.(record); } catch { /* ignore completion side-effect errors */ }
-    } else {
-      this.onComplete?.(record);
-    }
-
-    // The isBackground half reproduces the pre-pool condition exactly — a
-    // background settle has always drained, even for a nested child that held
-    // no slot — so that path is unchanged whether or not the foreground pool is
-    // on. The `pool` half only adds the drain a freed FOREGROUND slot needs.
-    // A drain with nothing freed is a no-op anyway, but "no-op" is a claim
-    // about reachability, and matching the old condition needs no such claim.
+    // Reporting a failed or cancelled run must not strand the next queued agent.
+    try { this.onComplete?.(record); } catch { /* ignore completion side-effect errors */ }
     if (record.isBackground || pool !== undefined) this.drainQueue();
   }
 
@@ -884,24 +846,18 @@ export class AgentManager {
   ): Promise<AgentRecord | undefined> {
     const record = this.agents.get(id);
     if (!record?.session) return undefined;
-    // Replacing a live run's controller would leave that run unreachable by stop.
-    if (record.status === "running" || record.status === "queued") return undefined;
+    // Stop is visible immediately, but the old runner still owns the session until settlement.
+    if (record.status === "running" || record.status === "queued" || record.stopping) return undefined;
 
-    // Background resume: settle asynchronously and notify on completion exactly
-    // like a background spawn, returning immediately with the record still
-    // "running" — or "queued" when at the concurrency limit. Previously
-    // run_in_background was ignored on resume (the Agent tool's resume branch
-    // returned before its background branch, and resume() only ever awaited
-    // inline), so a resumed agent always blocked the caller until it finished.
+    record.promise = undefined;
+    record.result = undefined;
+    record.error = undefined;
+    record.completedAt = undefined;
+    const start = () => this.startResume(id, record, prompt, signal, options ?? {});
     if (options?.isBackground) {
       record.isBackground = true;
       record.resultConsumed = false;
-      record.result = undefined;
-      record.error = undefined;
-      record.completedAt = undefined;
       record.status = "queued";
-
-      const start = () => this.startResume(id, record, prompt, signal, options);
       if (occupiesPoolSlot(record) && !this.poolHasRoom("background")) {
         // At the concurrency limit — queue it, drains when a slot frees. A
         // detached resume has no inline caller, hence nothing to release.
@@ -917,44 +873,8 @@ export class AgentManager {
       return record;
     }
 
-    // Foreground resume: run inline and return the settled record.
-    record.status = "running";
-    record.startedAt = Date.now();
-    record.completedAt = undefined;
-    record.result = undefined;
-    record.error = undefined;
-    const abortController = new AbortController();
-    record.abortController = abortController;
-    this.armParentAbort(record, signal);
-
-    try {
-      this.settleOutcome(record, await resumeAgent(record.session, prompt, {
-        type: record.type,
-        maxTurns: options?.maxTurns ?? record.invocation?.maxTurns,
-        onTurnEnd: options?.onTurnEnd,
-        onToolActivity: (activity) => {
-          if (activity.type === "end") record.toolUses++;
-          options?.onToolActivity?.(activity);
-        },
-        onAssistantUsage: (usage) => {
-          addUsage(record.lifetimeUsage, usage);
-          this.onUsage?.(record, usage);
-          options?.onAssistantUsage?.(usage);
-        },
-        onCompaction: (info) => {
-          record.compactionCount++;
-          this.onCompact?.(record, info);
-          options?.onCompaction?.(info);
-        },
-        signal: abortController.signal,
-      }));
-    } catch (err) {
-      this.failResume(record, err);
-    } finally {
-      this.detachParentAbort(record);
-      this.abortOwnedChildren(id);
-    }
-
+    start();
+    await record.promise;
     return record;
   }
 
@@ -985,13 +905,7 @@ export class AgentManager {
     record.completedAt ??= Date.now();
   }
 
-  /**
-   * Start a background resume run: detached, settling and notifying like
-   * startAgent's background path. Invoked immediately, or from drainQueue when
-   * a concurrency slot frees. The session already exists (resume reuses it), so
-   * there is no onSessionCreated to hang per-run wiring off — callers use
-   * `options.onStarted`, which fires on both the immediate and the drained path.
-   */
+  /** Both modes publish the live turn to waitForAll; only detached turns use the queue. */
   private startResume(
     id: string,
     record: AgentRecord,
@@ -1003,46 +917,49 @@ export class AgentManager {
 
     record.status = "running";
     record.startedAt = Date.now();
-    if (occupiesPoolSlot(record)) this.runningBackground++;
-    this.onStart?.(record);
+    const background = options.isBackground;
+    const holdsSlot = background && occupiesPoolSlot(record);
+    if (holdsSlot) this.runningBackground++;
 
     // Fresh abort controller so /agents stop and steering target THIS run rather
     // than the previous one's settled controller.
     const abortController = new AbortController();
     record.abortController = abortController;
-    // The Agent tool omits its signal for detached resumes, which must survive parent Esc.
     this.armParentAbort(record, parentSignal);
-
-    // Per-run side effects (output streaming) — see ResumeOptions.onStarted.
-    // After the record is in its running shape, before the run is kicked off.
-    try { options.onStarted?.(); } catch { /* ignore caller wiring errors */ }
+    if (background) {
+      this.onStart?.(record);
+      try { options.onStarted?.(); } catch { /* ignore caller wiring errors */ }
+    }
 
     const settle = () => {
       this.detachParentAbort(record);
       // Final flush of streaming output file
-      if (record.outputCleanup) {
+      if (background && record.outputCleanup) {
         try { record.outputCleanup(); } catch { /* ignore */ }
         record.outputCleanup = undefined;
       }
       // Children spawned during the resumed turn must not outlive it.
       this.abortOwnedChildren(id);
-      if (occupiesPoolSlot(record)) this.runningBackground--;
+      record.stopping = false;
+      if (!background) return;
+      if (holdsSlot) this.runningBackground--;
       try { this.onComplete?.(record); } catch { /* ignore completion side-effect errors */ }
       this.drainQueue();
     };
 
     const promise = resumeAgent(record.session, prompt, {
       type: record.type,
+      nested: record.parentAgentId !== undefined,
       maxTurns: options.maxTurns ?? record.invocation?.maxTurns,
       onTurnEnd: options.onTurnEnd,
       onToolActivity: (activity) => {
         if (activity.type === "end") record.toolUses++;
         options.onToolActivity?.(activity);
       },
-      onAssistantUsage: (usage) => {
-        addUsage(record.lifetimeUsage, usage);
-        this.onUsage?.(record, usage);
-        options.onAssistantUsage?.(usage);
+      onAssistantUsage: (delta, source) => {
+        addUsage(record.lifetimeUsage, delta);
+        this.onUsage?.(record, delta, source);
+        options.onAssistantUsage?.(delta);
       },
       onCompaction: (info) => {
         record.compactionCount++;
@@ -1177,6 +1094,7 @@ export class AgentManager {
     }
 
     if (record.status !== "running") return false;
+    record.stopping = true;
     this.detachParentAbort(record);
     record.abortController?.abort();
     record.status = "stopped";
@@ -1196,7 +1114,7 @@ export class AgentManager {
     // Fire-and-forget is right here and only here: this runs from the 60s cleanup timer
     // and from `clearCompleted()` on session boundaries, with the process staying alive,
     // so handlers get their full window. The quit path awaits instead — see dispose().
-    void shutdownChildSession(session);
+    if (session) void shutdownChildSession(session);
   }
 
   /**
@@ -1277,13 +1195,7 @@ export class AgentManager {
     this.dequeue(() => true);
     // Abort running agents
     for (const record of this.agents.values()) {
-      if (record.status === "running") {
-        this.detachParentAbort(record);
-        record.abortController?.abort();
-        record.status = "stopped";
-        record.completedAt = Date.now();
-        count++;
-      }
+      if (record.status === "running" && this.abort(record.id)) count++;
     }
     return count;
   }
@@ -1296,8 +1208,7 @@ export class AgentManager {
       this.drainQueue();
       const pending: Promise<unknown>[] = [];
       for (const record of this.agents.values()) {
-        if (record.status !== "running" && record.status !== "queued") continue;
-        if (record.promise) pending.push(record.promise);
+        if ((record.status === "running" || record.stopping) && record.promise) pending.push(record.promise);
       }
       if (pending.length === 0) break;
       await Promise.allSettled(pending);
@@ -1306,17 +1217,20 @@ export class AgentManager {
 
   async dispose(): Promise<void> {
     clearInterval(this.cleanupInterval);
-    // Clear queue — via dequeue, so anyone blocked in spawnAndWait is woken
-    // rather than left awaiting a gate nothing will ever resolve.
-    this.dequeue(() => true);
-    const sessions = [...this.agents.values()].map(record => {
-      this.detachParentAbort(record);
-      return record.session;
-    });
+    this.abortAll();
+    const records = [...this.agents.values()];
     this.agents.clear();
-    // Awaited, unlike the eviction path: pi awaits this extension's `session_shutdown`
-    // handler and the process exits right after it returns, so anything left unawaited
-    // here never runs at all. Bounded — each call carries its own ceiling, concurrently.
-    await Promise.all(sessions.map(session => shutdownChildSession(session)));
+    const teardown: Promise<void>[] = [];
+    for (const record of records) {
+      this.detachParentAbort(record);
+      if (record.session) {
+        teardown.push(shutdownChildSession(record.session));
+      }
+    }
+    // Before handoff, the runner must finish binding before it can shut down.
+    for (const record of this.creatingSessions) {
+      if (record.promise) teardown.push(boundedChildTeardown(record.promise));
+    }
+    await Promise.allSettled(teardown);
   }
 }

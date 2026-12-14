@@ -4,10 +4,8 @@
  *
  * WHY THIS EXISTS
  * ---------------
- * The other e2e suites (agent-runner-e2e, ext-templates-e2e) assert on the
- * *gated tool set captured at construction* — they never drive a turn, so they
- * never actually spawn a subagent or exercise the background hold condition.
- * This runner closes that gap: it boots a real headless pi session with the
+ * Unlike the tool-gating suites, this runner exercises delegation from a
+ * real parent turn. It boots a headless pi session with the
  * pi-subagents extension loaded, drives a real assistant turn that calls the
  * `Agent` tool, and lets the extension spawn a real child session through the
  * real `runAgent` path — then waits for it to finish exactly like a production
@@ -23,7 +21,7 @@
  *
  * MODEL BACKEND (faux default, real opt-in)
  * -----------------------------------------
- *   - Faux (default): a scripted `registerFauxProvider` model drives both the
+ *   - Faux (default): a runtime-local `fauxProvider` model drives both the
  *     parent and the spawned child deterministically — no network, CI-safe. You
  *     supply a `respond(context)` function (or raw `steps`) that emits the
  *     `Agent` tool call on the parent and a reply on the child. `routeBySession`
@@ -57,6 +55,7 @@ import {
   type ToolCall,
   type TranscriptContext,
 } from "@earendil-works/pi-ai";
+import { getBuiltinModel } from "@earendil-works/pi-ai/providers/all";
 import {
   type AgentSession,
   type AgentSessionEvent,
@@ -68,7 +67,6 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import type { SubagentsSettings } from "../../src/settings.js";
 import { fauxModelBackend } from "./faux-model-backend.js";
-import { getModel, registerFauxProvider } from "./pi-ai.js";
 
 /** Path to the pi-subagents extension entrypoint (repo `src/index.ts`). */
 const EXTENSION_PATH = fileURLToPath(new URL("../../src/index.ts", import.meta.url));
@@ -166,7 +164,7 @@ export interface PrintModeRun {
   modelCalls: number;
   /**
    * Tear down: emit session_shutdown (so extensions clear timers), dispose the
-   * session, unregister faux, restore cwd/env, rm temp dir. Async — await it.
+   * session, restore cwd/env, rm temp dir. Async — await it.
    */
   dispose: () => Promise<void>;
 }
@@ -283,10 +281,8 @@ export async function runPrintMode(options: RunPrintModeOptions): Promise<PrintM
   }
 
   // --- model backend ---
-  let faux: ReturnType<typeof registerFauxProvider> | undefined;
+  let backend: Awaited<ReturnType<typeof fauxModelBackend>> | undefined;
   let model: Model<string> | undefined;
-  let modelRegistry: unknown;
-  let modelRuntime: unknown;
   if (live) {
     // Explicit pin wins (options.live or PI_PROVIDER + PI_MODEL). Otherwise leave
     // `model` undefined: createAgentSession then calls findInitialModel() against
@@ -298,30 +294,21 @@ export async function runPrintMode(options: RunPrintModeOptions): Promise<PrintM
     const provider = pin?.provider ?? process.env.PI_PROVIDER;
     const modelId = pin?.model ?? process.env.PI_MODEL;
     if (provider && modelId) {
-      // getModel's overloads need the concrete provider literal; cast through.
-      // Since pi-ai 0.80 it is a static builtin-catalog lookup that returns
-      // undefined for unknown models — fail fast instead of letting
-      // createAgentSession silently substitute another model.
-      model = (getModel as (p: string, m: string) => Model<string> | undefined)(provider, modelId);
+      // Fail on unknown CLI pins rather than letting Pi silently substitute a model.
+      model = (getBuiltinModel as (p: string, m: string) => Model<string> | undefined)(provider, modelId);
       if (!model) {
         throw new Error(
           `runPrintMode (live mode): model "${provider}/${modelId}" not found in the builtin catalog`,
         );
       }
     }
-    // Let createAgentSession build the real, auth-backed registry/runtime.
-    modelRegistry = undefined;
-    modelRuntime = undefined;
   } else {
     if (!options.steps && !options.respond) {
       throw new Error("runPrintMode (faux mode): provide `respond` or `steps`");
     }
-    faux = registerFauxProvider({ provider: "faux", models: [{ id: "faux-1", contextWindow: 200_000 }] });
-    model = faux.getModel();
-    // Structural faux registry + runtime (see faux-model-backend.ts): the parent
-    // session uses `model` directly; subagents inherit it via ctx.model since
-    // resolveDefaultModel falls back to the parent model when no model is pinned.
-    ({ modelRegistry, modelRuntime } = fauxModelBackend(model));
+    backend = await fauxModelBackend();
+    const { faux } = backend;
+    model = backend.model;
 
     // Pad the response queue: one context-branching responder per expected model
     // call. The queue is a single FIFO shared by parent + child, but every entry
@@ -367,9 +354,7 @@ export async function runPrintMode(options: RunPrintModeOptions): Promise<PrintM
     cwd,
     agentDir,
     model,
-    // Structural faux registry/runtime in faux mode; undefined in live mode (defaults).
-    modelRegistry: modelRegistry as any,
-    modelRuntime: modelRuntime as any,
+    modelRuntime: backend?.modelRuntime,
     resourceLoader: loader,
     sessionManager: SessionManager.inMemory(cwd),
     // Live: real settings so an omitted model resolves to your local default
@@ -443,7 +428,6 @@ export async function runPrintMode(options: RunPrintModeOptions): Promise<PrintM
     } catch {
       /* ignore */
     }
-    faux?.unregister();
     delete (globalThis as Record<symbol, unknown>)[MANAGER_KEY];
     // Restore cwd before removing the temp dir (can't rm the dir you're in).
     try {
@@ -526,7 +510,7 @@ export async function runPrintMode(options: RunPrintModeOptions): Promise<PrintM
     parentSession: session,
     manager,
     subagents,
-    modelCalls: faux?.state.callCount ?? 0,
+    modelCalls: backend?.faux.state.callCount ?? 0,
     dispose,
   };
 }

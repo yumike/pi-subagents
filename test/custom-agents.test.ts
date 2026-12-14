@@ -1004,6 +1004,17 @@ Good body.`);
       return loaded!;
     }
 
+    it("keeps wildcard extension lists and tool restrictions on eject", () => {
+      const loaded = roundTrip({
+        builtinToolNames: [], extSelectors: ["ext:search/query"], extensions: ["*", "./local.ts"],
+        maxTurns: 0,
+      });
+      expect(loaded.builtinToolNames).toEqual([]);
+      expect(loaded.extSelectors).toEqual(["ext:search/query"]);
+      expect(loaded.extensions).toEqual(["*", "./local.ts"]);
+      expect(loaded.maxTurns).toBe(0);
+    });
+
     it("preserves an explicitly narrowed tool list", () => {
       expect(roundTrip({ builtinToolNames: ["read", "grep"] }).builtinToolNames).toEqual(["read", "grep"]);
     });

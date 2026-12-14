@@ -192,8 +192,6 @@ describe("AgentManager — spawnAndWait onSpawned + foreground output file wirin
   });
 
   it("onComplete fires on the error path with resultConsumed=true", async () => {
-    // The .then path is covered by the lifecycle-symmetry test above; this guards
-    // the .catch path which lacks try/catch around onComplete (a known asymmetry).
     let completedRecord: AgentRecord | undefined;
     manager = new AgentManager((r) => { completedRecord = r; });
     vi.mocked(runAgent).mockRejectedValue(new Error("agent failed"));
@@ -604,10 +602,18 @@ describe("AgentManager — the usage hook fires once per assistant message", () 
     // Mimics `nested-tools.ts`: the caller's own onAssistantUsage walks the
     // ancestor chain. If the hook sat below that walk — or if accounting read
     // the records it writes — one child message would be billed twice.
-    const seen: any[] = [];
-    manager = new AgentManager(undefined, undefined, undefined, undefined, (_r, u) => seen.push(u));
+    const onUsage = vi.fn();
+    manager = new AgentManager(undefined, undefined, undefined, undefined, onUsage);
+    const delta = { input: 10, output: 5, cacheWrite: 0, cost: 0.001 };
+    const source = {
+      provider: "test", model: "base",
+      usage: {
+        ...delta, cacheRead: 0, totalTokens: 15,
+        cost: { input: 0.001, output: 0, cacheRead: 0, cacheWrite: 0, total: 0.001 },
+      },
+    };
     vi.mocked(runAgent).mockImplementation(async (_ctx, _type, _prompt, opts: any) => {
-      opts.onAssistantUsage?.({ input: 10, output: 5, cacheWrite: 0, cost: 0.001 });
+      opts.onAssistantUsage?.(delta, source);
       return { responseText: "done", session: mockSession(), aborted: false, steered: false };
     });
 
@@ -616,17 +622,19 @@ describe("AgentManager — the usage hook fires once per assistant message", () 
       isBackground: true,
     });
     await manager.getRecord(parentId)!.promise;
-    seen.length = 0;
+    onUsage.mockClear();
+    const rollup = vi.fn((u: typeof delta) => addUsage(manager.getRecord(parentId)!.lifetimeUsage, u));
 
     const childId = manager.spawn(mockPi, mockCtx, "general-purpose", "child", {
       description: "child",
       isBackground: true,
       parentAgentId: parentId,
-      onAssistantUsage: (u: any) => { addUsage(manager.getRecord(parentId)!.lifetimeUsage, u); },
+      onAssistantUsage: rollup,
     } as any);
     await manager.getRecord(childId)!.promise;
 
-    expect(seen).toEqual([{ input: 10, output: 5, cacheWrite: 0, cost: 0.001 }]);
+    expect(onUsage).toHaveBeenCalledExactlyOnceWith(manager.getRecord(childId), delta, source);
+    expect(rollup).toHaveBeenCalledExactlyOnceWith(delta);
     // And here is why the hook has to exist: the parent's record now carries the
     // child's message on top of its own identical one, so anything that summed
     // records would bill this session for two messages when one was sent. The
@@ -738,11 +746,10 @@ describe("AgentManager — lifetime usage + compaction count are eagerly initial
     expect(manager.getRecord(id)!.compactionCount).toBe(0);
 
     // Now resume — drive callbacks via the mocked resumeAgent
-    const { resumeAgent: resumeMock } = await import("../src/agent-runner.js");
-    vi.mocked(resumeMock).mockImplementation(async (_session, _prompt, opts: any) => {
+    vi.mocked(resumeAgent).mockImplementation(async (_session, _prompt, opts: any) => {
       opts.onAssistantUsage?.({ input: 70, output: 30, cacheWrite: 5, cost: 0.007 });
       opts.onCompaction?.({ reason: "overflow", tokensBefore: 999 });
-      return { text: "second" };
+      return { text: "second", aborted: false, steered: false };
     });
 
     await manager.resume(id, "more");
@@ -1186,14 +1193,14 @@ describe("AgentManager — resolved runs with a failed final turn map to error (
 
   it("an external stop still wins over a late failure resolution", async () => {
     manager = new AgentManager();
-    let resolveRun: ((v: unknown) => void) | undefined;
+    const run = Promise.withResolvers<Awaited<ReturnType<typeof runAgent>>>();
     const session = mockSession();
-    vi.mocked(runAgent).mockImplementation(() => new Promise((r) => { resolveRun = r; }));
+    vi.mocked(runAgent).mockReturnValue(run.promise);
 
     const id = manager.spawn(mockPi, mockCtx, "X", "p", { description: "x", isBackground: true });
     const record = manager.getRecord(id)!;
     record.status = "stopped"; // external abort() path
-    resolveRun!({ responseText: "", session, aborted: false, steered: false, failure: "late error" });
+    run.resolve({ responseText: "", session, aborted: false, steered: false, failure: "late error" });
     await record.promise;
 
     expect(record.status).toBe("stopped");
@@ -1208,11 +1215,9 @@ describe("AgentManager — resolved runs with a failed final turn map to error (
     await record.promise;
     expect(record.status).toBe("completed");
 
-    const { resumeAgent: resumeMock } = await import("../src/agent-runner.js");
-    // resumeAgent bounds its fallback to this invocation, so a failed empty
-    // resume yields text "" — never the prior turn's answer (#144 root-fix).
-    vi.mocked(resumeMock).mockResolvedValue({
-      text: "",
+    // A failed empty resume must not replay the prior turn's answer (#144).
+    vi.mocked(resumeAgent).mockResolvedValue({
+      text: "", aborted: false, steered: false,
       failure: "retries exhausted on resume",
     });
 
@@ -1230,9 +1235,8 @@ describe("AgentManager — resolved runs with a failed final turn map to error (
     const record = manager.getRecord(id)!;
     await record.promise;
 
-    const { resumeAgent: resumeMock } = await import("../src/agent-runner.js");
-    vi.mocked(resumeMock).mockResolvedValue({
-      text: "new partial progress",
+    vi.mocked(resumeAgent).mockResolvedValue({
+      text: "new partial progress", aborted: false, steered: false,
       failure: "provider died mid-turn",
     });
 
@@ -1598,10 +1602,8 @@ describe("AgentManager — background resume", () => {
     onComplete.mockClear(); // drop the spawn's own completion
 
     // Deferred resumeAgent so we can observe the mid-flight state.
-    let finish!: (v: { text: string; failure?: string }) => void;
-    vi.mocked(resumeAgent).mockImplementation(
-      () => new Promise((resolve) => { finish = resolve; }),
-    );
+    const resume = Promise.withResolvers<Awaited<ReturnType<typeof resumeAgent>>>();
+    vi.mocked(resumeAgent).mockReturnValueOnce(resume.promise);
 
     const record = await manager.resume(id, "keep going", undefined, { isBackground: true });
     // Returned immediately: still running, with a tracked promise, no notify yet.
@@ -1609,7 +1611,7 @@ describe("AgentManager — background resume", () => {
     expect(record?.promise).toBeDefined();
     expect(onComplete).not.toHaveBeenCalled();
 
-    finish({ text: "second" });
+    resume.resolve({ text: "second", aborted: false, steered: false });
     await record!.promise;
 
     expect(manager.getRecord(id)!.status).toBe("completed");
@@ -1646,7 +1648,7 @@ describe("AgentManager — background resume", () => {
     vi.mocked(resumeAgent).mockImplementation(async (_session, _prompt, opts: any) => {
       opts.onToolActivity?.({ type: "end", toolName: "grep" });
       opts.onAssistantUsage?.({ input: 5, output: 3, cacheWrite: 0, cost: 0 });
-      return { text: "ok" };
+      return { text: "ok", aborted: false, steered: false };
     });
 
     const record = await manager.resume(id, "go", undefined, {

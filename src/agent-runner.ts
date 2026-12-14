@@ -6,7 +6,7 @@ import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import type { Model } from "@earendil-works/pi-ai";
-import type { ExtensionContext, LoadExtensionsResult, ToolCallEvent, ToolCallEventResult } from "@earendil-works/pi-coding-agent";
+import type { ExtensionContext, LoadExtensionsResult, ToolCallEvent, ToolCallEventResult, UsageRecord } from "@earendil-works/pi-coding-agent";
 import {
   type AgentSession,
   type AgentSessionEvent,
@@ -17,13 +17,13 @@ import {
   DefaultResourceLoader,
   type ExtensionAPI,
   getAgentDir,
-  type ModelRuntime,
   parseArgs,
   SessionManager,
   SettingsManager,
 } from "@earendil-works/pi-coding-agent";
 import { BUILTIN_TOOL_NAMES, getAgentConfig, getConfig, getMemoryToolNames, getReadOnlyMemoryToolNames, getToolNamesForType } from "./agent-types.js";
 import { runInChildSessionContext } from "./child-context.js";
+import { parentRuntimeOptions, shutdownChildSession } from "./child-session.js";
 import { buildParentContext, extractText } from "./context.js";
 import { DEFAULT_AGENTS } from "./default-agents.js";
 import { detectEnv } from "./env.js";
@@ -31,7 +31,7 @@ import { buildMemoryBlock, buildReadOnlyMemoryBlock } from "./memory.js";
 import { createNestedSubagentTools, getMaxSubagentDepth, type NestedAgentManager } from "./nested-tools.js";
 import { applyDelegationPolicy, buildAgentPrompt, getParentInstructions, type PromptExtras } from "./prompts.js";
 import { preloadSkills } from "./skill-loader.js";
-import type { SubagentType, ThinkingLevel } from "./types.js";
+import type { AgentConfig, SubagentType, ThinkingLevel } from "./types.js";
 import type { LifetimeUsage } from "./usage.js";
 
 /**
@@ -227,44 +227,38 @@ export function installExtensionToolScope(
 ): (event: ToolCallEvent) => ToolCallEventResult | undefined {
   const { loader, toolNames, disallowedSet, extNames, narrowing, readmitToolNames } = ctx;
 
-  // The names allowed right now. Mirrors the `ext:` opt-in flip: when any `ext:`
-  // selector is present, extension tools become an explicit allowlist — a loaded
-  // extension not named by a selector contributes nothing (its handlers still ran),
-  // and `ext:foo/bar` narrows `foo` to just `bar`.
-  const inScope = (): Set<string> => {
-    const keep = new Set(toolNames.filter((t) => !disallowedSet?.has(t)));
-    const optInActive = extNames.size > 0;
-    for (const extension of loader.getExtensions().extensions) {
-      const canons = extensionCanonicalNames(extension.path);
-      if (optInActive && !canons.some((c) => extNames.has(c))) continue;
-      // First alias that carries a narrowing set — a user won't narrow one
-      // extension under two different names, so first-match is correct.
-      const narrowed = canons.map((c) => narrowing.get(c)).find(Boolean);
-      for (const name of extension.tools.keys()) {
-        if (narrowed && !narrowed.has(name)) continue;
-        if (disallowedSet?.has(name)) continue;
-        keep.add(name);
-      }
+  // Resolve aliases once per session, but not tool ownership: extensions can register late.
+  const aliases = new Map<string, string[]>();
+  const inScope = (name: string): boolean => {
+    if (disallowedSet?.has(name)) return false;
+    if (EXCLUDED_TOOL_NAMES.includes(name)) return readmitToolNames.has(name);
+
+    // A name can shadow a built-in or another extension. Only the definition
+    // Pi actually dispatches can grant access, never a losing registration.
+    const definition = session.getToolDefinition(name);
+    if (!definition) return false;
+    const owner = loader.getExtensions().extensions.find(ext => ext.tools.get(name)?.definition === definition);
+    if (!owner) return toolNames.includes(name);
+    if (!extNames.size) return true;
+
+    let names = aliases.get(owner.path);
+    if (!names) {
+      names = extensionCanonicalNames(owner.path);
+      aliases.set(owner.path, names);
     }
-    for (const name of EXCLUDED_TOOL_NAMES) keep.delete(name);
-    // Injected tools are legitimately active for this agent — re-admit them so
-    // the renarrow keeps them in the active set and tool_call doesn't
-    // block them. Already vetted against `disallowed_tools` by the caller.
-    for (const name of readmitToolNames) keep.add(name);
-    return keep;
+    if (!names.some(alias => extNames.has(alias))) return false;
+    const narrowed = names.map(alias => narrowing.get(alias)).find(Boolean);
+    return !narrowed || narrowed.has(name);
   };
 
   const renarrow = () => {
-    const allowed = inScope();
     const current = session.getActiveToolNames();
     const active = new Set(current);
-    const inactiveByDefault = new Set(loader.getExtensions().extensions.flatMap(extension =>
-      [...extension.tools.values()].filter(tool => tool.definition.defaultActive === false).map(tool => tool.definition.name),
-    ));
-    // Scope must not turn discovery-only tools into direct declarations.
-    const next = session.getAllTools().filter(tool => allowed.has(tool.name) && (
-      active.has(tool.name) || toolNames.includes(tool.name) || readmitToolNames.has(tool.name) ||
-      (!inactiveByDefault.has(tool.name) && (tool.exposure === "direct" || tool.exposure === "model-only"))
+    // Keep discoveries active without promoting indirect tools or inactive overrides.
+    const next = session.getAllTools().filter(tool => inScope(tool.name) && (
+      active.has(tool.name) || readmitToolNames.has(tool.name) ||
+      (session.getToolDefinition(tool.name)?.defaultActive !== false &&
+        (tool.exposure === "direct" || tool.exposure === "model-only"))
     )).map(tool => tool.name);
     // setActiveToolsByName unconditionally rebuilds the system prompt, so skip
     // the no-op that steady-state turns would otherwise pay for every turn.
@@ -281,7 +275,7 @@ export function installExtensionToolScope(
   });
 
   return (event) => {
-    if (!inScope().has(event.toolName)) {
+    if (!inScope(event.toolName)) {
       return {
         block: true,
         reason: `Tool "${event.toolName}" is not available to this subagent.`,
@@ -313,8 +307,9 @@ export function setDefaultMaxTurns(n: number | undefined): void { defaultMaxTurn
  * before the run starts, and a second copy of the expression would drift from
  * the one below that enforces it.
  */
-export function resolveEffectiveMaxTurns(type: string, explicit?: number): number | undefined {
-  return normalizeMaxTurns(explicit ?? getAgentConfig(type)?.maxTurns ?? defaultMaxTurns);
+export function resolveEffectiveMaxTurns(profile: string | AgentConfig | undefined, explicit?: number): number | undefined {
+  const config = typeof profile === "string" ? getAgentConfig(profile) : profile;
+  return normalizeMaxTurns(explicit ?? config?.maxTurns ?? defaultMaxTurns);
 }
 
 /**
@@ -376,6 +371,8 @@ export interface ToolActivity {
   toolName: string;
 }
 
+export type AssistantUsageSource = Pick<UsageRecord, "provider" | "model" | "usage">;
+
 export interface RunOptions {
   /** ExtensionAPI instance — used for pi.exec() instead of execSync. */
   pi: ExtensionAPI;
@@ -405,6 +402,8 @@ export interface RunOptions {
    * frontmatter asks otherwise.
    */
   nested?: boolean;
+  /** Nested admission uses the parent's config root, not the process-wide registry. */
+  nestedProfile?: AgentConfig;
   /** Override working directory. */
   cwd?: string;
   /**
@@ -423,6 +422,8 @@ export interface RunOptions {
   onToolActivity?: (activity: ToolActivity) => void;
   /** Called on streaming text deltas from the assistant response. */
   onTextDelta?: (delta: string, fullText: string) => void;
+  /** Marks the interval where shutdown must wait for the runner to close an unpublished child. */
+  onSessionCreating?: () => void;
   onSessionCreated?: (session: AgentSession) => void;
   /** Called at the end of each agentic turn with the cumulative count. */
   onTurnEnd?: (turnCount: number) => void;
@@ -436,7 +437,7 @@ export interface RunOptions {
    * We never price anything ourselves; every dollar figure this extension shows
    * or reports traces back to this field.
    */
-  onAssistantUsage?: (usage: LifetimeUsage) => void;
+  onAssistantUsage?: (delta: LifetimeUsage, source: AssistantUsageSource) => void;
   /**
    * Called when the session successfully compacts. `tokensBefore` is upstream's
    * pre-compaction context size estimate. Aborted compactions don't fire.
@@ -577,14 +578,14 @@ function observeRun(session: AgentSession, options: RunObserverOptions) {
       options.onToolActivity?.({ type: "end", toolName: event.toolName });
     }
     if (event.type === "message_end" && event.message.role === "assistant") {
-      const u = (event.message as any).usage;
-      if (u) options.onAssistantUsage?.({
-        input: u.input ?? 0,
-        output: u.output ?? 0,
-        cacheWrite: u.cacheWrite ?? 0,
-        cacheRead: u.cacheRead ?? 0,
-        cost: u.cost?.total ?? 0,
-      });
+      const { usage, provider, responseModel, model } = event.message;
+      if (usage) options.onAssistantUsage?.({
+        input: usage.input ?? 0,
+        output: usage.output ?? 0,
+        cacheWrite: usage.cacheWrite ?? 0,
+        cacheRead: usage.cacheRead ?? 0,
+        cost: usage.cost?.total ?? 0,
+      }, { provider, model: responseModel ?? model, usage });
     }
     if (event.type === "compaction_end" && !event.aborted && event.result) {
       options.onCompaction?.({ reason: event.reason, tokensBefore: event.result.tokensBefore });
@@ -618,9 +619,9 @@ export async function runAgent(
   options: RunOptions,
 ): Promise<RunResult> {
   const cliArgs = parseArgs(process.argv.slice(2));
-  const config = getConfig(type);
-  const agentConfig = getAgentConfig(type);
-  // Nested tools resolved against a fresh local registry, not this shared snapshot.
+  const nestedProfile = options.nested ? options.nestedProfile : undefined;
+  const config = nestedProfile ?? getConfig(type);
+  const agentConfig = nestedProfile ?? getAgentConfig(type);
   const isolated = options.nested ? options.isolated : agentConfig?.isolated ?? options.isolated;
 
   const effectiveCwd = options.cwd ?? ctx.cwd;
@@ -648,7 +649,15 @@ export async function runAgent(
     }
   }
 
-  let toolNames = getToolNamesForType(type);
+  // Pi interprets globs and +/- modifiers in session tools. Profiles grant literal names only.
+  let toolNames = getToolNamesForType(type, agentConfig).filter(name => {
+    if (BUILTIN_TOOL_NAMES.includes(name)) return true;
+    options.onToolActivity?.({
+      type: "end",
+      toolName: `tools-error:tool "${name}" requested by agent "${type}" is not a known built-in`,
+    });
+    return false;
+  });
 
   // Persistent memory: detect write capability and branch accordingly.
   // Account for disallowedTools — a tool in the base set but on the denylist is not truly available.
@@ -818,22 +827,6 @@ export async function runAgent(
     });
   }
 
-  // Plain entries in `tools:` are expected to be built-in names (extension tools
-  // go through `ext:`), so an unknown name there is unambiguously a typo. Previously
-  // this produced a silently broken agent (#75) — pi-mono accepted the bogus name
-  // into the allowlist, then dropped it at registration with no signal back.
-  if (agentConfig?.builtinToolNames?.length) {
-    const knownBuiltins = new Set(BUILTIN_TOOL_NAMES);
-    for (const name of agentConfig.builtinToolNames) {
-      if (!knownBuiltins.has(name)) {
-        options.onToolActivity?.({
-          type: "end",
-          toolName: `tools-error:tool "${name}" requested by agent "${type}" is not a known built-in`,
-        });
-      }
-    }
-  }
-
   // A subagent spawns mid-task, so a bad `extensions:`/`ext:` entry warns rather
   // than aborts. Two distinct misconfigurations to catch:
   //   - `extensions: [foo]` but no extension named foo was discovered (typo or
@@ -974,14 +967,12 @@ export async function runAgent(
         })
       : SessionManager.inMemory(effectiveCwd);
 
-  // The context exposes only the registry facade; retain its providers and credentials.
-  const parentModelRuntime = (ctx.modelRegistry as unknown as { runtime?: ModelRuntime }).runtime;
   const sessionOpts: Parameters<typeof createAgentSession>[0] = {
     cwd: effectiveCwd,
     agentDir,
     sessionManager,
     settingsManager,
-    ...(parentModelRuntime !== undefined && { modelRuntime: parentModelRuntime }),
+    ...parentRuntimeOptions(ctx),
     model,
     tools: sessionTools,
     customTools: nestedTools,
@@ -994,43 +985,53 @@ export async function runAgent(
     sessionOpts.thinkingLevel = thinkingLevel;
   }
 
+  options.signal?.throwIfAborted();
+  options.onSessionCreating?.();
   const { session } = await runInChildSessionContext(() => createAgentSession(sessionOpts));
+  try {
+    options.signal?.throwIfAborted();
+    const baseSessionName = agentConfig?.name ?? type;
+    session.setSessionName(
+      options.agentId ? `${baseSessionName}#${options.agentId.slice(0, 8)}` : baseSessionName,
+    );
 
-  const baseSessionName = agentConfig?.name ?? type;
-  session.setSessionName(
-    options.agentId ? `${baseSessionName}#${options.agentId.slice(0, 8)}` : baseSessionName,
-  );
-
-  // session_start connects MCP servers and lets extensions register late tools.
-  await session.bindExtensions({
-    onError: (err) => {
-      options.onToolActivity?.({
-        type: "end",
-        toolName: `extension-error:${err.extensionPath}`,
-      });
-    },
-  });
-
-  // With `allowedToolNames` unset, the registry is scoped by `excludeTools` but
-  // the ACTIVE set still needs managing: pi activates only its four default
-  // built-ins at turn 1, and `ext:` narrowing has no registry-level expression
-  // (we can't deny the name of a tool that hasn't registered yet). Both are
-  // handled below by re-deriving scope from the loader's live extension maps —
-  // `registerTool` writes into those same maps, so late arrivals are judged too.
-  if (!noExtensions) {
-    toolCallScope = installExtensionToolScope(session, {
-      loader,
-      toolNames,
-      disallowedSet,
-      extNames,
-      narrowing,
-      readmitToolNames,
+    // session_start connects MCP servers and lets extensions register late tools.
+    await session.bindExtensions({
+      onError: (err) => {
+        options.onToolActivity?.({
+          type: "end",
+          toolName: `extension-error:${err.extensionPath}`,
+        });
+      },
     });
+    options.signal?.throwIfAborted();
+
+    // With `allowedToolNames` unset, the registry is scoped by `excludeTools` but
+    // the ACTIVE set still needs managing: pi activates only its four default
+    // built-ins at turn 1, and `ext:` narrowing has no registry-level expression
+    // (we can't deny the name of a tool that hasn't registered yet). Both are
+    // handled below by re-deriving scope from the loader's live extension maps —
+    // `registerTool` writes into those same maps, so late arrivals are judged too.
+    if (!noExtensions) {
+      toolCallScope = installExtensionToolScope(session, {
+        loader,
+        toolNames,
+        disallowedSet,
+        extNames,
+        narrowing,
+        readmitToolNames,
+      });
+    }
+  } catch (error) {
+    await shutdownChildSession(session);
+    throw error;
   }
 
+  // From here on the manager owns the session, even if the prompt fails.
   options.onSessionCreated?.(session);
 
-  const run = observeRun(session, { ...options, maxTurns: resolveEffectiveMaxTurns(type, options.maxTurns) });
+  const maxTurns = resolveEffectiveMaxTurns(agentConfig, options.maxTurns);
+  const run = observeRun(session, { ...options, maxTurns });
 
   const collector = collectResponseText(session);
   const cleanupAbort = forwardAbortSignal(session, options.signal);
@@ -1071,7 +1072,7 @@ export async function runAgent(
 export async function resumeAgent(
   session: AgentSession,
   prompt: string,
-  options: Pick<RunOptions, "maxTurns" | "onTurnEnd" | "onTextDelta" | "onToolActivity" | "onAssistantUsage" | "onCompaction" | "signal"> & {
+  options: Pick<RunOptions, "nested" | "maxTurns" | "onTurnEnd" | "onTextDelta" | "onToolActivity" | "onAssistantUsage" | "onCompaction" | "signal"> & {
     type: SubagentType;
   },
 ): Promise<{ text: string; failure?: string } & Pick<RunResult, "aborted" | "steered">> {
@@ -1081,7 +1082,9 @@ export async function resumeAgent(
   const startLen = session.messages.length;
   const collector = collectResponseText(session);
   const cleanupAbort = forwardAbortSignal(session, options.signal);
-  const run = observeRun(session, { ...options, maxTurns: resolveEffectiveMaxTurns(options.type, options.maxTurns) });
+  // Nested resume already resolved the current budget against its own root.
+  const maxTurns = resolveEffectiveMaxTurns(options.nested ? undefined : options.type, options.maxTurns);
+  const run = observeRun(session, { ...options, maxTurns });
 
   try {
     if (options.signal?.aborted !== true) await session.prompt(prompt);

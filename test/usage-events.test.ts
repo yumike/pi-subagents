@@ -69,13 +69,28 @@ function childSession(overrides: Partial<SessionFixture> = {}): AgentSession {
   return { dispose: vi.fn(), messages: [], ...overrides } as AgentSession;
 }
 
+function report(options: Pick<runner.RunOptions, "onAssistantUsage">, delta: LifetimeUsage) {
+  const { input, output, cacheWrite, cacheRead = 0, cost = 0 } = delta;
+  options.onAssistantUsage?.(delta, {
+    provider: MODEL.provider, model: MODEL.id,
+    usage: {
+      input, output, cacheWrite, cacheRead, totalTokens: input + output + cacheWrite + cacheRead,
+      cost: { ...ZERO_COST, total: cost },
+    },
+  });
+}
+
+function entry(usage: Usage) {
+  return { kind: "subagent", provider: MODEL.provider, model: MODEL.id, usage, note: "general-purpose" };
+}
+
 function runSpending(...messages: LifetimeUsage[]) {
   vi.mocked(runner.runAgent).mockImplementation(async (_ctx, _type, _prompt, options) => {
     // The real runner creates its session after the manager's onSpawned hook.
     await Promise.resolve();
     const session = childSession();
     options.onSessionCreated?.(session);
-    for (const usage of messages) options.onAssistantUsage?.(usage);
+    for (const usage of messages) report(options, usage);
     return { responseText: "done", session, aborted: false, steered: false };
   });
 }
@@ -108,7 +123,8 @@ describe("subagent usage and disposal events", () => {
       pi, context, emit, events,
       usageEvents: () => events("subagents:usage") as UsageEvent[],
       beforeSwitch: () => beforeSwitch({ type: "session_before_switch", reason: "new" }, context),
-      shutdown: () => Promise.resolve(shutdownHandler({ type: "session_shutdown", reason: "quit" }, context)),
+      shutdown: (reason: SessionShutdownEvent["reason"] = "quit") =>
+        Promise.resolve(shutdownHandler({ type: "session_shutdown", reason }, context)),
       call(name: string, params: Record<string, unknown>, id = "tc-1"): Promise<ToolResult> {
         const promise = tools.get(name)!.execute(id, params, undefined, undefined, context);
         calls.push(promise);
@@ -167,9 +183,9 @@ describe("subagent usage and disposal events", () => {
       model: "anthropic/usage-test-model", thinking: "low", requestedThinking: "minimal",
     };
 
-    options.onAssistantUsage?.(FULL_DELTA);
+    report(options, FULL_DELTA);
     expect(b.usageEvents()).toStrictEqual([{ ...identity, usage: FULL_USAGE }]);
-    options.onAssistantUsage?.(FRESH_DELTA);
+    report(options, FRESH_DELTA);
     expect(b.usageEvents()).toStrictEqual([
       { ...identity, usage: FULL_USAGE }, { ...identity, usage: FRESH_USAGE },
     ]);
@@ -184,9 +200,10 @@ describe("subagent usage and disposal events", () => {
     expect(result.usage).toBeUndefined();
     expect(b.usageEvents()).toHaveLength(2);
     expect(b.events("subagents:completed")).toHaveLength(1);
+    expect(b.pi.appendUsage).not.toHaveBeenCalled();
   });
 
-  it("omits every unknown optional key and leaves the enabled reporting pool intact and single-use", async () => {
+  it("omits unknown event keys and never replays usage on later tool calls", async () => {
     const b = boot({ reportUsage: true, showCost: false });
     runSpending(FULL_DELTA);
     const result = await b.spawn();
@@ -195,15 +212,17 @@ describe("subagent usage and disposal events", () => {
     expect(b.usageEvents()).toStrictEqual([{
       id, type: "general-purpose", description: "spend", depth: 1, usage: FULL_USAGE,
     }]);
-    expect(result.usage).toStrictEqual(FULL_USAGE);
+    expect(result.usage).toBeUndefined();
+    expect(b.pi.appendUsage).toHaveBeenCalledWith(entry(FULL_USAGE));
     runSpending();
     expect((await b.spawn({}, "tc-2")).usage).toBeUndefined();
     expect((await b.call("get_subagent_result", { agent_id: id }, "tc-3")).usage).toBeUndefined();
     expect(b.usageEvents()).toHaveLength(1);
+    expect(b.pi.appendUsage).toHaveBeenCalledOnce();
   });
 
   it("suppresses only all-zero messages, not unpriced, cache-only or cost-only usage", async () => {
-    const b = boot({ reportUsage: false, showCost: true });
+    const b = boot({ reportUsage: true, showCost: true });
     runSpending(
       { input: 0, output: 0, cacheWrite: 0, cacheRead: 0, cost: 0 },
       { input: 0, output: 0, cacheWrite: 0 },
@@ -221,6 +240,7 @@ describe("subagent usage and disposal events", () => {
       { input: 0, output: 0, cacheWrite: 0, cacheRead: 0, totalTokens: 0, cost: { ...ZERO_COST, total: 0.001 } },
     ]);
     expect(result.usage).toBeUndefined();
+    expect(vi.mocked(b.pi.appendUsage).mock.calls).toStrictEqual(b.usageEvents().map(({ usage }) => [entry(usage)]));
   });
 
   it("keeps the caller's requested level when frontmatter wins and the session clamps again", async () => {
@@ -229,7 +249,7 @@ describe("subagent usage and disposal events", () => {
       await Promise.resolve();
       const session = childSession({ model: MODEL, thinkingLevel: "off" });
       options.onSessionCreated?.(session);
-      options.onAssistantUsage?.(FRESH_DELTA);
+      report(options, FRESH_DELTA);
       return { responseText: "done", session, aborted: false, steered: false };
     });
     await b.spawn({ subagent_type: "pinned", thinking: "high" });
@@ -249,7 +269,7 @@ describe("subagent usage and disposal events", () => {
       const session = childSession();
       options.onSessionCreated?.(session);
       const runtime = options.nestedRuntime!;
-      options.onAssistantUsage?.({ input: 10 * runtime.depth, output: runtime.depth, cacheWrite: 0 });
+      report(options, { input: 10 * runtime.depth, output: runtime.depth, cacheWrite: 0 });
       if (runtime.depth < 3) {
         const [agent] = createNestedSubagentTools({
           ...runtime, pi: b.pi, maxSubagentDepth: 3, allowedSubagents: "all", configCwd: b.context.cwd,
@@ -279,22 +299,23 @@ describe("subagent usage and disposal events", () => {
       },
     ]);
     const total: Usage = { input: 60, output: 6, cacheWrite: 0, cacheRead: 0, totalTokens: 66, cost: ZERO_COST };
-    expect(result.usage).toStrictEqual(total);
+    expect(result.usage).toBeUndefined();
+    expect(vi.mocked(b.pi.appendUsage).mock.calls).toStrictEqual(b.usageEvents().map(({ usage }) => [entry(usage)]));
     expect(b.events("subagents:started")).toHaveLength(1);
     expect(b.events("subagents:completed")).toEqual([expect.objectContaining({ id: ids[0], usage: total })]);
     expect(b.pi.sendMessage).not.toHaveBeenCalled();
   });
 
-  it.each([false, true])("emits only fresh usage on resume (background=%s), preserving identity and pool accounting", async background => {
+  it.each([false, true])("emits only fresh usage on resume (background=%s), preserving the original agent identity", async background => {
     const b = boot({ reportUsage: true }, { scout: "---\ndescription: Search the codebase\n---\nFind relevant code." });
     const session = childSession({ model: MODEL, thinkingLevel: "low" });
     vi.mocked(runner.runAgent).mockImplementation(async (_ctx, _type, _prompt, options) => {
       await Promise.resolve();
       options.onSessionCreated?.(session);
-      options.onAssistantUsage?.(FULL_DELTA);
+      report(options, FULL_DELTA);
       return { responseText: "done", session, aborted: false, steered: false };
     });
-    expect((await b.spawn({ thinking: "low" })).usage).toStrictEqual(FULL_USAGE);
+    expect((await b.spawn({ thinking: "low" })).usage).toBeUndefined();
     const id = vi.mocked(runner.runAgent).mock.calls[0][3].agentId!;
     const identity = {
       id, type: "general-purpose", description: "spend", depth: 1,
@@ -313,21 +334,24 @@ describe("subagent usage and disposal events", () => {
     if (background) expect((await resumed).usage).toBeUndefined();
     expect(vi.mocked(runner.resumeAgent).mock.calls[0][0]).toBe(session);
 
-    options.onAssistantUsage?.(FRESH_DELTA);
+    report(options, FRESH_DELTA);
     expect(b.usageEvents()).toStrictEqual([
       { ...identity, usage: FULL_USAGE }, { ...identity, usage: FRESH_USAGE },
     ]);
+    expect(vi.mocked(b.pi.appendUsage).mock.calls).toStrictEqual([[entry(FULL_USAGE)], [entry(FRESH_USAGE)]]);
     finish.resolve();
     const result = await resumed;
     await flush();
     const fetched = await b.call("get_subagent_result", { agent_id: id }, "tc-fetch");
-    expect([result.usage, fetched.usage].filter(usage => usage !== undefined)).toStrictEqual([FRESH_USAGE]);
+    expect(result.usage).toBeUndefined();
+    expect(fetched.usage).toBeUndefined();
+    expect(b.pi.appendUsage).toHaveBeenCalledTimes(2);
     expect((await b.call("get_subagent_result", { agent_id: id }, "tc-empty")).usage).toBeUndefined();
     expect(b.usageEvents()).toHaveLength(2);
   });
 
-  it("waits for deferred child shutdown and final usage before emitting disposed", async () => {
-    const b = boot();
+  it.each(["quit", "new"] as const)("reports final child usage only until disposal on %s", async reason => {
+    const b = boot({ reportUsage: true });
     const releaseShutdown = gate();
     const shutdownStarted = deferred<void>();
     const finish = gate();
@@ -337,7 +361,7 @@ describe("subagent usage and disposal events", () => {
     const emitShutdown = vi.fn(async () => {
       shutdownStarted.resolve();
       await releaseShutdown.promise;
-      options.onAssistantUsage?.(FRESH_DELTA);
+      report(options, FRESH_DELTA);
       finish.resolve();
       await flush();
       return undefined;
@@ -351,13 +375,13 @@ describe("subagent usage and disposal events", () => {
       await Promise.resolve();
       opts.onSessionCreated?.(session);
       opts.signal?.addEventListener("abort", aborted, { once: true });
-      opts.onAssistantUsage?.(FULL_DELTA);
+      report(opts, FULL_DELTA);
       await finish.promise;
       return { responseText: "stopped", session, aborted: false, steered: false };
     });
     await b.spawn({ run_in_background: true });
     let settled = false;
-    const shutdown = b.shutdown().then(() => { settled = true; });
+    const shutdown = b.shutdown(reason).then(() => { settled = true; });
     await shutdownStarted.promise;
     await flush();
 
@@ -377,6 +401,14 @@ describe("subagent usage and disposal events", () => {
     const finalUsageIndex = b.emit.mock.calls.map(([name]) => name).lastIndexOf("subagents:usage");
     expect(b.emit.mock.invocationCallOrder[finalUsageIndex]).toBeLessThan(dispose.mock.invocationCallOrder[0]);
     expect(dispose.mock.invocationCallOrder[0]).toBeLessThan(b.emit.mock.invocationCallOrder.at(-1)!);
+    const appended = vi.mocked(b.pi.appendUsage).mock;
+    expect(appended.calls).toStrictEqual([[entry(FULL_USAGE)], [entry(FRESH_USAGE)]]);
+    expect(appended.invocationCallOrder[1]).toBeLessThan(b.emit.mock.invocationCallOrder.at(-1)!);
+
+    // A stale runner callback must not charge the next parent session.
+    report(options, FULL_DELTA);
+    expect(b.pi.appendUsage).toHaveBeenCalledTimes(2);
+    expect(b.usageEvents().map(event => event.usage)).toStrictEqual([FULL_USAGE, FRESH_USAGE, FULL_USAGE]);
   });
 
   it("emits an empty disposed payload even when no agents ever ran", async () => {
@@ -389,8 +421,8 @@ describe("subagent usage and disposal events", () => {
     expect(runner.runAgent).not.toHaveBeenCalled();
   });
 
-  it("does not announce disposal on a switch that another extension can cancel", async () => {
-    const b = boot();
+  it("keeps reporting background usage immediately after a cancellable switch request", async () => {
+    const b = boot({ reportUsage: true });
     const ready = deferred<runner.RunOptions>();
     const finish = gate();
     const dispose = vi.fn();
@@ -410,13 +442,16 @@ describe("subagent usage and disposal events", () => {
     expect(b.events("subagents:disposed")).toEqual([]);
     expect(dispose).not.toHaveBeenCalled();
     expect(options.signal?.aborted).toBe(false);
-    options.onAssistantUsage?.(FRESH_DELTA);
+    report(options, FRESH_DELTA);
+    expect(b.pi.appendUsage).toHaveBeenCalledWith(entry(FRESH_USAGE));
     expect(b.usageEvents()).toStrictEqual([{
       id: options.agentId, type: "general-purpose", description: "spend", depth: 1, usage: FRESH_USAGE,
     }]);
 
     finish.resolve();
-    await b.call("get_subagent_result", { agent_id: options.agentId, wait: true }, "tc-result");
+    const fetched = await b.call("get_subagent_result", { agent_id: options.agentId, wait: true }, "tc-result");
+    expect(fetched.usage).toBeUndefined();
+    expect(b.pi.appendUsage).toHaveBeenCalledOnce();
     await b.shutdown();
     expect(dispose).toHaveBeenCalledOnce();
     expect(b.events("subagents:disposed")).toStrictEqual([{}]);

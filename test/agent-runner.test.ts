@@ -183,6 +183,8 @@ function createSession(finalText: string) {
     }),
     // pi's tool REGISTRY (`_toolDefinitions`), read live so tests can simulate an
     // extension registering after bind by mutating `loaderExtensionsRef`.
+    getToolDefinition: (name: string) =>
+      loaderExtensionsRef.current.extensions.find(ext => ext.tools.has(name))?.tools.get(name)?.definition ?? { name },
     getAllTools: vi.fn(() => {
       const opts = createAgentSession.mock.calls[0]?.[0];
       return opts ? mockRegistry(opts).map((name) => ({ name, exposure: "direct" })) : [];
@@ -547,6 +549,27 @@ describe("agent-runner usage callback wiring", () => {
     const event = { type: "message_end", message: { role: "assistant", usage } };
     for (const l of listeners) l(event);
   }
+
+  it("forwards the response model and original itemized usage alongside the lifetime delta", async () => {
+    const { session, listeners } = createSession("OK");
+    createAgentSession.mockResolvedValue({ session });
+    const usage = {
+      input: 10, output: 4, cacheRead: 3, cacheWrite: 2, totalTokens: 19,
+      cost: { input: 0.01, output: 0.02, cacheRead: 0.003, cacheWrite: 0.004, total: 0.037 },
+    };
+    const message = { role: "assistant", provider: "test", model: "alias", responseModel: "resolved", usage };
+    session.prompt = vi.fn(async () => {
+      for (const listener of listeners) listener({ type: "message_end", message });
+    });
+    const onAssistantUsage = vi.fn();
+    await runAgent(ctx, "Explore", "go", { pi, onAssistantUsage });
+
+    expect(onAssistantUsage).toHaveBeenCalledExactlyOnceWith(
+      { input: 10, output: 4, cacheRead: 3, cacheWrite: 2, cost: 0.037 },
+      { provider: "test", model: "resolved", usage },
+    );
+    expect(onAssistantUsage.mock.calls[0][1].usage).toBe(usage);
+  });
 
   it("runAgent forwards full usage from message_end events", async () => {
     const { session, listeners } = createSession("OK");
@@ -2648,7 +2671,7 @@ describe("agent-runner resume observation", () => {
         { type: "message_update", assistantMessageEvent: { type: "text_delta", delta: " answer" } },
         { type: "tool_execution_start", toolName: "read" },
         { type: "tool_execution_end", toolName: "read" },
-        { type: "message_end", message: { role: "assistant", usage: { input: 5 } } },
+        { type: "message_end", message: { role: "assistant", provider: "test", model: "base", usage: { input: 5 } } },
         { type: "message_end", message: { role: "user", usage: { input: 99 } } },
         { type: "message_end", message: { role: "assistant" } },
         { type: "compaction_end", aborted: false, reason: "threshold", result: { tokensBefore: 42 } },
@@ -2670,7 +2693,10 @@ describe("agent-runner resume observation", () => {
     expect(result.text).toBe("final");
     expect(onTextDelta.mock.calls).toEqual([["first", "first"], [" answer", "first answer"], ["final", "final"]]);
     expect(onToolActivity.mock.calls).toEqual([[{ type: "start", toolName: "read" }], [{ type: "end", toolName: "read" }]]);
-    expect(onAssistantUsage.mock.calls).toEqual([[{ input: 5, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0 }]]);
+    expect(onAssistantUsage).toHaveBeenCalledExactlyOnceWith(
+      { input: 5, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0 },
+      { provider: "test", model: "base", usage: { input: 5 } },
+    );
     expect(onCompaction.mock.calls).toEqual([[{ reason: "threshold", tokensBefore: 42 }]]);
   });
 });
@@ -2689,13 +2715,18 @@ describe.each(["spawn", "resume"] as const)("agent-runner %s observer cleanup", 
     const onTurnEnd = vi.fn();
     const options = { signal: controller.signal, onTurnEnd };
 
-    const result = mode === "spawn"
-      ? await runAgent(ctx, "Explore", "go", { pi, ...options })
-      : await resumeAgent(session as never, "go", { type: "Explore", ...options });
+    if (mode === "spawn") {
+      createAgentSession.mockClear();
+      await expect(runAgent(ctx, "Explore", "go", { pi, ...options })).rejects.toBe(controller.signal.reason);
+      expect(createAgentSession).not.toHaveBeenCalled();
+      expect(onTurnEnd).not.toHaveBeenCalled();
+      return;
+    }
+    const result = await resumeAgent(session as never, "go", { type: "Explore", ...options });
 
     expect(session.prompt).not.toHaveBeenCalled();
     expect(onTurnEnd).not.toHaveBeenCalled();
-    expect("responseText" in result ? result.responseText : result.text).toBe("");
+    expect(result.text).toBe("");
     expect(result.failure).toBeUndefined();
     expect(result).toMatchObject({ aborted: false, steered: false });
     expect(listeners).toHaveLength(0);

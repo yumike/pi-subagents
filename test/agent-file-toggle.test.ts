@@ -21,8 +21,8 @@ import {
   isDisabledContent,
   isEmptyStub,
   locateAgentFile,
+  serializeAgentFile,
 } from "../src/agent-file-toggle.js";
-import { parseAgentFrontmatter } from "../src/custom-agents.js";
 
 /** What the loader concludes about a file, via the same parser it really uses. */
 function loaderSeesDisabled(content: string): boolean {
@@ -54,6 +54,15 @@ describe("enableInContent", () => {
     expect(loaderSeesDisabled(content)).toBe(false);
   });
 
+  it.each([
+    '{description: "test\nenabled: FALSE\nend", enabled: false}',
+    "{description: Scout,\nenabled: false\n, tools: read}",
+  ])("leaves complex YAML intact when the edit would not enable a valid profile: %s", yaml => {
+    const content = `---\n${yaml}\n---\nBody`;
+    expect(loaderSeesDisabled(content)).toBe(true);
+    expect(enableInContent(content)).toEqual({ content, changed: false });
+  });
+
   it("reports changed: false when there is nothing to strip", () => {
     const { content, changed } = enableInContent(ENABLED);
     expect(changed).toBe(false);
@@ -78,6 +87,35 @@ describe("enableInContent", () => {
 });
 
 describe("disableInContent", () => {
+  it("replaces explicit true without duplicating the key or changing BOM, CRLF or prompt", () => {
+    const src = "\uFEFF---\r\ntools: none\r\nenabled: true\r\n---\r\nenabled: true";
+    const { content } = disableInContent(src);
+    expect(content).toBe(src.replace("enabled: true", "enabled: false"));
+    expect(parseFrontmatter(content)).toEqual({
+      frontmatter: { tools: "none", enabled: false },
+      body: "enabled: true",
+    });
+    expect(enableInContent(content).content).toBe(src.replace("enabled: true\r\n", ""));
+  });
+
+  it("leaves a flag in the prompt after Pi's first closing fence untouched", () => {
+    const src = "---\ntools: none\n----\nenabled: true\n---\n";
+    const { content } = disableInContent(src);
+    expect(content).toBe(`---\nenabled: false\n${src.slice(4)}`);
+  });
+
+  it("preserves a quoted key and inline comment through both toggles", () => {
+    const src = '---\n"enabled": true # local\n---\nBody';
+    const { content } = disableInContent(src);
+    expect(content).toBe(src.replace("true", "false"));
+    expect(enableInContent(content)).toEqual({ content: src, changed: true });
+  });
+
+  it("refuses an unsafe insertion rather than emitting duplicate YAML keys", () => {
+    const content = "---\nenabled: &flag true\n---\nBody";
+    expect(disableInContent(content)).toEqual({ content, outcome: "unsupported" });
+  });
+
   it("inserts enabled: false into a normal frontmatter block", () => {
     const { content, outcome } = disableInContent(ENABLED);
     expect(outcome).toBe("disabled");
@@ -128,7 +166,7 @@ describe("disableInContent", () => {
   it("toggles a BOM-prefixed file, and leaves the BOM where it found it", () => {
     // Editors across the Windows/CJK world emit UTF-8 with a BOM by default, so
     // an agent file written in one is ordinary input, not a curiosity. The read
-    // side normalises the BOM away (see parseAgentFrontmatter), so the write
+    // side normalises the BOM away (see parseFrontmatter), so the write
     // side must edit the block rather than refuse it — and must not strip the
     // BOM from the user's file while doing so.
     const src = "﻿---\ndescription: 侦察\n---\n\n本文。\n";
@@ -139,28 +177,6 @@ describe("disableInContent", () => {
     expect(isDisabledContent(content)).toBe(true);
     expect(content.startsWith("﻿")).toBe(true);
     expect(enableInContent(content).content).toBe(src);
-  });
-});
-
-describe("parseAgentFrontmatter", () => {
-  it("reads a BOM-prefixed file's fields instead of dropping them", () => {
-    // The bug this guards: an unnormalised BOM made the fence miss, so the
-    // frontmatter came back empty and the *whole file* became the body. `tools`
-    // going missing is the sharp edge — the agent then registers with the
-    // default toolset, a wider grant than its author wrote.
-    const src = "﻿---\ndescription: 侦察\ntools: none\n---\n\n本文。\n";
-
-    const { frontmatter, body } = parseAgentFrontmatter<Record<string, unknown>>(src);
-
-    expect(frontmatter).toEqual({ description: "侦察", tools: "none" });
-    expect(body).toBe("本文。");
-  });
-
-  it("leaves a file without a BOM exactly as the parser reads it", () => {
-    const src = "---\ndescription: Scout\n---\n\nBody.\n";
-
-    expect(parseAgentFrontmatter<Record<string, unknown>>(src))
-      .toEqual(parseFrontmatter<Record<string, unknown>>(src));
   });
 });
 
@@ -234,7 +250,7 @@ describe("isEmptyStub", () => {
   it("recognises the stub behind a BOM", () => {
     // Correct today only because String.trim() counts U+FEFF as whitespace —
     // true, but nowhere stated, and this function eyeballs raw content instead
-    // of going through parseAgentFrontmatter like every other reader.
+    // of going through parseFrontmatter like every other reader.
     expect(isEmptyStub("\uFEFF---\n---")).toBe(true);
   });
 
@@ -366,6 +382,18 @@ describe("buildNewAgentFile", () => {
 
   /** What the loader makes of the generated file. */
   const parse = (content: string) => parseFrontmatter<Record<string, unknown>>(content).frontmatter;
+
+  it.each(["*", "*, ext:search"])("writes %s as a YAML string rather than an alias", (tools) => {
+    expect(parse(buildNewAgentFile({ ...base, tools })).tools).toBe(tools);
+  });
+
+  it("keeps wildcard lists readable on eject", () => {
+    const content = serializeAgentFile({
+      name: "scout", description: "Scout", systemPrompt: "Scout.", promptMode: "replace",
+      builtinToolNames: ["*"], allowedSubagents: ["*"], extensions: true, skills: true,
+    });
+    expect(parse(content)).toMatchObject({ tools: "*", allowed_subagents: "*" });
+  });
 
   it("round-trips an ordinary description", () => {
     expect(parse(buildNewAgentFile(base)).description).toBe("Scout");

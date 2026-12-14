@@ -20,15 +20,12 @@
  *   discarding their comments, key order, and quoting. So the edits are line-wise
  *   and preserve everything they don't touch.
  *
- * That leaves removal best-effort: it recognizes a lowercase bare `false`, and
- * reports `changed: false` for the spellings it cannot rewrite, so the caller
- * refuses honestly rather than announcing a change it did not make.
+ * Unsupported YAML shapes are left alone rather than writing duplicate keys.
  */
 
 import { existsSync } from "node:fs";
 import { join, sep } from "node:path";
-import { getAgentDir } from "@earendil-works/pi-coding-agent";
-import { parseAgentFrontmatter } from "./custom-agents.js";
+import { getAgentDir, parseFrontmatter } from "@earendil-works/pi-coding-agent";
 import type { AgentConfig } from "./types.js";
 
 export type AgentFileLocation = "project" | "workspace" | "personal";
@@ -93,16 +90,15 @@ function classifyAgentDir(path: string, cwd: string): AgentFileLocation {
   return "personal";
 }
 
-export type DisableOutcome = "disabled" | "already-disabled" | "no-frontmatter";
+export type DisableOutcome = "disabled" | "already-disabled" | "no-frontmatter" | "unsupported";
 
-/** A line that sets `enabled: false`, ignoring trailing whitespace / CR. */
-const ENABLED_FALSE = /^enabled:[ \t]*false[ \t]*$/;
-/** An opening or closing `---` fence line. */
+const ENABLED_BOOLEAN = /^((?:enabled|"enabled"|'enabled')[ \t]*:[ \t]+)(?:true|True|TRUE|false|False|FALSE)(?=[ \t]+#|[ \t]*\r?\n$)/;
+/** An opening `---` fence line. */
 const FENCE = /^---[ \t]*$/;
 
 /**
  * Split a file into its frontmatter lines and everything else, agreeing with
- * what `parseAgentFrontmatter` (the load side) considers a frontmatter block —
+ * what `parseFrontmatter` (the load side) considers a frontmatter block —
  * including its BOM normalisation, which is why the fence test looks past one.
  * The BOM itself stays in `lines[0]`: it belongs to the file's encoding, not to
  * the block, and an edit must not strip it from the user's file.
@@ -112,7 +108,7 @@ const FENCE = /^---[ \t]*$/;
  * usable block.
  */
 function splitFrontmatter(content: string):
-  | { lines: string[]; openIdx: number; closeIdx: number; eol: string }
+  | { lines: string[]; index: number; eol: string }
   | undefined {
   const lines = content.split(/(?<=\n)/);
   if (lines.length === 0) return undefined;
@@ -121,28 +117,24 @@ function splitFrontmatter(content: string):
   const bom = content.startsWith("\uFEFF");
   const first = (bom ? lines[0].slice(1) : lines[0]).replace(/\r?\n$/, "");
   if (!FENCE.test(first)) return undefined;
-  const closeIdx = lines.findIndex((l, i) => i > 0 && FENCE.test(l.replace(/\r?\n$/, "")));
+  const closeIdx = lines.findIndex((l, i) => i > 0 && l.startsWith("---"));
   if (closeIdx === -1) return undefined;
-  return { lines, openIdx: 0, closeIdx, eol: lines[0].endsWith("\r\n") ? "\r\n" : "\n" };
+  const index = lines.findIndex((line, i) => i > 0 && i < closeIdx && ENABLED_BOOLEAN.test(line));
+  return { lines, index, eol: lines[0].endsWith("\r\n") ? "\r\n" : "\n" };
 }
 
-/**
- * Does the loader consider this file disabled?
- *
- * Detection is a READ operation, so it asks the same parser the loader uses
- * rather than mirroring it with a regex — that mirror has to be right about
- * YAML's boolean spellings (`False`, `FALSE`, a trailing `# comment`, a quoted
- * key) *and* about pi's fence scan, which closes the block on any line starting
- * `---` and so ends it early on `----`. A throw means the file is already
- * unparseable, which is what the loader sees too: it skips the agent, so there
- * is no "disabled" state to report.
- */
-export function isDisabledContent(content: string): boolean {
+// An invalid edit is not an enabled profile. Keep parse failures distinct from
+// the default (enabled when the key is absent).
+function readEnabledState(content: string): boolean | undefined {
   try {
-    return parseAgentFrontmatter<Record<string, unknown>>(content).frontmatter.enabled === false;
+    return parseFrontmatter<Record<string, unknown>>(content).frontmatter.enabled !== false;
   } catch {
-    return false;
+    return undefined;
   }
+}
+
+export function isDisabledContent(content: string): boolean {
+  return readEnabledState(content) === false;
 }
 
 /**
@@ -155,27 +147,27 @@ export function disableInContent(content: string): { content: string; outcome: D
   const block = splitFrontmatter(content);
   if (!block) return { content, outcome: "no-frontmatter" };
   if (isDisabledContent(content)) return { content, outcome: "already-disabled" };
-  const lines = [...block.lines];
-  lines.splice(1, 0, `enabled: false${block.eol}`);
-  return { content: lines.join(""), outcome: "disabled" };
+  const { lines, index, eol } = block;
+  if (index < 0) lines.splice(1, 0, `enabled: false${eol}`);
+  else lines[index] = lines[index].replace(ENABLED_BOOLEAN, "$1false");
+
+  // A complex key or flow mapping can make insertion invalid even inside valid fences.
+  const updated = lines.join("");
+  return isDisabledContent(updated) ? { content: updated, outcome: "disabled" } : { content, outcome: "unsupported" };
 }
 
-/**
- * Remove `enabled: false` from a file's frontmatter, wherever it appears in the
- * block — the loader honors the key at any position, so the two must agree or a
- * hand-authored agent can be disabled and never re-enabled.
- *
- * `changed` is false when the key wasn't found, so the caller can avoid
- * reporting "Enabled <name>" for a write that did nothing.
- */
+/** Only commit a line edit if Pi can load the result as enabled. */
 export function enableInContent(content: string): { content: string; changed: boolean } {
   const block = splitFrontmatter(content);
-  if (!block) return { content, changed: false };
-  const kept = block.lines.filter(
-    (l, i) => !(i > 0 && i < block.closeIdx && ENABLED_FALSE.test(l.replace(/\r?\n$/, ""))),
-  );
-  if (kept.length === block.lines.length) return { content, changed: false };
-  return { content: kept.join(""), changed: true };
+  if (!block || !isDisabledContent(content)) return { content, changed: false };
+  const { lines, index } = block;
+  if (index < 0) return { content, changed: false };
+  // Remove plain flags so built-in stubs become empty; keep hand-authored comments.
+  if (/^enabled:[ \t]+false[ \t]*\r?\n$/.test(lines[index])) lines.splice(index, 1);
+  else lines[index] = lines[index].replace(ENABLED_BOOLEAN, "$1true");
+  // In flow YAML, a matching line can belong to a multiline string.
+  const updated = lines.join("");
+  return readEnabledState(updated) === true ? { content: updated, changed: true } : { content, changed: false };
 }
 
 /** Is this the empty stub `/agents` writes when disabling a built-in default? */
@@ -206,16 +198,13 @@ export interface NewAgentInput {
  * so the wizard reports success for an agent that does not exist; a `#`
  * ("audit #security") opens a comment and truncates the value. `model` can
  * carry a colon too — pi accepts a `provider/model:thinking` suffix.
- *
- * `tools` and `thinking` are not quoted: both are chosen from fixed menus, and
- * `tools` is a CSV that must stay a bare scalar for the loader's parser.
  */
 export function buildNewAgentFile(input: NewAgentInput): string {
   const modelLine = input.model ? `\nmodel: ${JSON.stringify(input.model)}` : "";
   const thinkingLine = input.thinking ? `\nthinking: ${input.thinking}` : "";
   return `---
 description: ${JSON.stringify(input.description)}
-tools: ${input.tools}${modelLine}${thinkingLine}
+tools: ${JSON.stringify(input.tools)}${modelLine}${thinkingLine}
 prompt_mode: replace
 ---
 
@@ -223,36 +212,33 @@ ${input.systemPrompt}
 `;
 }
 
-/** Render a built-in tool list as a `tools:` frontmatter value. */
-function formatToolsField(tools: string[] | undefined): string {
-  if (tools === undefined) return "all";
-  if (tools.length === 0) return "none";
-  return tools.join(", ");
+// Quote the entire CSV, since a leading * starts a YAML alias.
+function yamlCsv(items: string[]): string {
+  return JSON.stringify(items.join(", "));
 }
 
 /** Serialize an AgentConfig to a full .md file (frontmatter + system prompt) for eject. */
 export function serializeAgentFile(cfg: AgentConfig): string {
   const fmFields: string[] = [];
   fmFields.push(`description: ${JSON.stringify(cfg.description)}`);
-  if (cfg.displayName) fmFields.push(`display_name: ${cfg.displayName}`);
+  if (cfg.displayName) fmFields.push(`display_name: ${JSON.stringify(cfg.displayName)}`);
   if (cfg.color) fmFields.push(`color: ${JSON.stringify(cfg.color)}`);
-  // Absent means "all built-ins"; an EMPTY list means explicitly zero. Writing
-  // `all` for both would hand a deliberately tool-less agent the whole toolbox
-  // the first time it is ejected.
-  fmFields.push(`tools: ${formatToolsField(cfg.builtinToolNames)}`);
-  if (cfg.model) fmFields.push(`model: ${cfg.model}`);
+  // Omitted built-ins grant all seven; an explicit [] grants none.
+  const tools = [...(cfg.builtinToolNames ?? ["all"]), ...(cfg.extSelectors ?? [])];
+  fmFields.push(`tools: ${tools.length ? yamlCsv(tools) : "none"}`);
+  if (cfg.model) fmFields.push(`model: ${JSON.stringify(cfg.model)}`);
   if (cfg.thinking) fmFields.push(`thinking: ${cfg.thinking}`);
-  if (cfg.maxTurns) fmFields.push(`max_turns: ${cfg.maxTurns}`);
+  if (cfg.maxTurns !== undefined) fmFields.push(`max_turns: ${cfg.maxTurns}`);
   if (cfg.allowedSubagents !== undefined) {
-    fmFields.push(`allowed_subagents: ${cfg.allowedSubagents === "all" ? "all" : cfg.allowedSubagents.join(", ")}`);
+    fmFields.push(`allowed_subagents: ${cfg.allowedSubagents === "all" ? "all" : yamlCsv(cfg.allowedSubagents)}`);
   }
   fmFields.push(`prompt_mode: ${cfg.promptMode}`);
   if (cfg.extensions === false) fmFields.push("extensions: false");
-  else if (Array.isArray(cfg.extensions)) fmFields.push(`extensions: ${cfg.extensions.join(", ")}`);
-  if (cfg.excludeExtensions?.length) fmFields.push(`exclude_extensions: ${cfg.excludeExtensions.join(", ")}`);
+  else if (Array.isArray(cfg.extensions)) fmFields.push(`extensions: ${yamlCsv(cfg.extensions)}`);
+  if (cfg.excludeExtensions?.length) fmFields.push(`exclude_extensions: ${yamlCsv(cfg.excludeExtensions)}`);
   if (cfg.skills === false) fmFields.push("skills: false");
-  else if (Array.isArray(cfg.skills)) fmFields.push(`skills: ${cfg.skills.join(", ")}`);
-  if (cfg.disallowedTools?.length) fmFields.push(`disallowed_tools: ${cfg.disallowedTools.join(", ")}`);
+  else if (Array.isArray(cfg.skills)) fmFields.push(`skills: ${yamlCsv(cfg.skills)}`);
+  if (cfg.disallowedTools?.length) fmFields.push(`disallowed_tools: ${yamlCsv(cfg.disallowedTools)}`);
   if (cfg.inheritContext) fmFields.push("inherit_context: true");
   // Both cases, not just `true`: with `backgroundByDefault` on, omitting the
   // field means background, so `false` is the only way to pin an agent file to

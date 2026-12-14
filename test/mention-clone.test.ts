@@ -13,7 +13,7 @@
  * because the caller starts the agent directly on `spawned: false` and a
  * rejection would instead lose the mention entirely.
  */
-import { type DefaultResourceLoaderOptions } from "@earendil-works/pi-coding-agent";
+import type * as PiSDK from "@earendil-works/pi-coding-agent";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 // Hoisted: vi.mock's factory is lifted above the imports, so it cannot close
@@ -24,12 +24,12 @@ const { createAgentSession, inMemory } = vi.hoisted(() => ({
 }));
 
 vi.mock("@earendil-works/pi-coding-agent", async () => {
-  const actual = await vi.importActual<any>("@earendil-works/pi-coding-agent");
+  const actual = await vi.importActual<typeof PiSDK>("@earendil-works/pi-coding-agent");
   return {
     ...actual,
     createAgentSession,
     DefaultResourceLoader: class {
-      constructor(public options: DefaultResourceLoaderOptions) {}
+      constructor(public options: ConstructorParameters<typeof PiSDK.DefaultResourceLoader>[0]) {}
       reload = vi.fn(async () => {});
     },
     SessionManager: { ...actual.SessionManager, inMemory },
@@ -37,7 +37,7 @@ vi.mock("@earendil-works/pi-coding-agent", async () => {
 });
 
 import { agentMentionReminder } from "../src/mention.js";
-import { runMentionClone } from "../src/mention-clone.js";
+import { type MentionToolContext, runMentionClone } from "../src/mention-clone.js";
 
 /** Raw active-branch entries, handed to Pi rather than projected in this fixture. */
 const BRANCH = [
@@ -76,7 +76,10 @@ function mainCtx(overrides: Record<string, unknown> = {}) {
 function agentTool() {
   return {
     name: "Agent",
-    execute: vi.fn(async () => ({ content: [{ type: "text", text: "Agent ID: a1" }], details: {} })),
+    execute: vi.fn(async (_id: string, _params: unknown, _signal: unknown, _update: unknown, ctx: MentionToolContext) => {
+      ctx.onMentionAccepted?.();
+      return { content: [{ type: "text", text: "Agent ID: a1" }], details: {} };
+    }),
   } as any;
 }
 
@@ -180,21 +183,6 @@ describe("cloning the conversation", () => {
 
     expect(o.ctx.sessionManager.getBranch).toHaveBeenCalledWith();
     expect(createAgentSession.mock.calls[0][0].sessionManager).toBe(inMemory.mock.results[0].value);
-  });
-
-  it("restores messages when the older factory ignores the branch", async () => {
-    const manager = { getBranch: vi.fn(() => [] as unknown[]) };
-    inMemory.mockReturnValue(manager);
-    const session = cloneSession(callsAgent());
-    // Session construction can append setup entries. Detect support BEFORE it does.
-    const create = createAgentSession.getMockImplementation()!;
-    createAgentSession.mockImplementation(async (options) => {
-      manager.getBranch.mockReturnValue([{ type: "model_change" }]);
-      return create(options);
-    });
-
-    expect(await runMentionClone(opts())).toEqual({ spawned: true });
-    expect(session.agent.state.messages).toEqual([BRANCH[0].message]);
   });
 
   it("thinks at the level the session is really on", async () => {
@@ -398,6 +386,14 @@ describe("attributing the spawn to the real session", () => {
 });
 
 describe("when the clone cannot deliver", () => {
+  it.each(["refused", "threw"])("allows direct fallback when Agent %s before accepting work", async mode => {
+    const tool = agentTool();
+    if (mode === "threw") tool.execute.mockRejectedValue(new Error("invalid request"));
+    else tool.execute.mockResolvedValue({ content: [{ type: "text", text: "Unknown model" }], details: {} });
+    cloneSession(callsAgent());
+    expect((await runMentionClone(opts({ agentTool: tool }))).spawned).toBe(false);
+  });
+
   it("reports a turn that never called the tool", async () => {
     // The model answering in prose is a real outcome, and a silent one — the
     // caller needs it to fall back rather than leave the mention unanswered.

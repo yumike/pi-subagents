@@ -6,7 +6,7 @@ import {
   type ExtensionContext,
   type ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
-import { Type } from "@sinclair/typebox";
+import { Type } from "typebox";
 import { abortable } from "./abortable.js";
 import {
   buildAgentRegistry,
@@ -48,6 +48,7 @@ export function setMaxSubagentDepth(n: number): void { maxSubagentDepth = Math.m
 const NESTED_TOOL_NAMES = ["Agent", "get_subagent_result", "steer_subagent"] as const;
 
 interface NestedSpawnOptions {
+  nestedProfile: AgentConfig;
   description: string;
   model?: Model<any>;
   maxTurns?: number;
@@ -203,7 +204,8 @@ export function createNestedSubagentTools(context: NestedToolContext): ToolDefin
       // never named. The list stays allowlist-filtered so a typo can't enumerate
       // agents this parent may not reach.
       const resolvedType = resolveEnabledTypeIn(registry, rawType);
-      if (resolvedType === undefined) {
+      const config = resolvedType === undefined ? undefined : registry.get(resolvedType);
+      if (resolvedType === undefined || !config) {
         return textResult(
           `Unknown or disabled nested agent type: "${rawType}". Allowed: ${availableIn(registry).join(", ") || "none"}.`,
           true,
@@ -217,7 +219,6 @@ export function createNestedSubagentTools(context: NestedToolContext): ToolDefin
         );
       }
 
-      const config = getAgentConfigIn(registry, resolvedType);
       // Foreground regardless of `backgroundByDefault` — see the reasoning on
       // ResolveOptions. An explicit `true` here still opts in.
       const invocation = resolveAgentInvocationConfig(config, params, {
@@ -251,6 +252,7 @@ export function createNestedSubagentTools(context: NestedToolContext): ToolDefin
       const rootSessionId = context.manager.getRecord(context.parentAgentId)?.rootSessionId;
       const childDepth = context.depth + 1;
       const options: NestedSpawnOptions = {
+        nestedProfile: config,
         description: params.description,
         model,
         maxTurns: invocation.maxTurns,

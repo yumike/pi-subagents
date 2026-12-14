@@ -439,9 +439,6 @@ describe("cross-extension RPC", () => {
     let prevEnabled: boolean;
 
     beforeEach(() => {
-      // resolveEnabledModels memoizes on (patterns, mtime+size of both settings
-      // files) — a fresh project dir per test keeps one case's allowlist from
-      // being served to the next. Same harness as test/model-scope.test.ts.
       projectDir = mkdtempSync(join(tmpdir(), "pi-rpc-scope-project-"));
       agentDir = mkdtempSync(join(tmpdir(), "pi-rpc-scope-global-"));
       prevAgentDir = process.env.PI_CODING_AGENT_DIR;

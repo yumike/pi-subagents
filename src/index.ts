@@ -10,14 +10,14 @@
  *   /agents                 — Interactive agent management menu
  */
 
-import { existsSync, mkdirSync, readFileSync, unlinkSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { defineTool, type ExtensionAPI, type ExtensionCommandContext, type ExtensionContext, getAgentDir, getSettingsListTheme } from "@earendil-works/pi-coding-agent";
 import { Container, type ScrollViewScrollbar, type SettingItem, SettingsList, Spacer, Text } from "@earendil-works/pi-tui";
-import { Type } from "@sinclair/typebox";
+import { Type } from "typebox";
 import { abortable } from "./abortable.js";
 import { hasAgentBadge, renderAgentName } from "./agent-color.js";
-import { buildNewAgentFile, disableInContent, enableInContent, isEmptyStub, locateAgentFile, personalAgentsDir, projectAgentsDir, serializeAgentFile } from "./agent-file-toggle.js";
+import { buildNewAgentFile, disableInContent, enableInContent, isDisabledContent, isEmptyStub, locateAgentFile, personalAgentsDir, projectAgentsDir, serializeAgentFile } from "./agent-file-toggle.js";
 import { AgentManager, isTopLevelAgent } from "./agent-manager.js";
 import { getAgentConversation, getDefaultMaxTurns, normalizeMaxTurns, resolveEffectiveMaxTurns, SUBAGENT_TOOL_NAMES, setDefaultMaxTurns, setGraceTurns, setRememberAgents, steerAgent } from "./agent-runner.js";
 import { BUILTIN_TOOL_NAMES, getAgentConfig, getAllTypes, getAvailableTypes, getConfig, registerAgents, resolveSpawnType, resolveType, setDefaultsDisabled, setFallbackSubagent } from "./agent-types.js";
@@ -28,7 +28,7 @@ import { loadCustomAgents } from "./custom-agents.js";
 import { GroupJoinManager } from "./group-join.js";
 import { assertNoWorktree, resolveAgentInvocationConfig, resolveJoinMode } from "./invocation-config.js";
 import { describeMention, handleBase, isReservedHandle, parseMention, resolveHandleToType, stripAgentPrefix } from "./mention.js";
-import { runMentionClone } from "./mention-clone.js";
+import { type MentionToolContext, runMentionClone } from "./mention-clone.js";
 import { describeModel, type ModelRegistry, resolveModel } from "./model-resolver.js";
 import { checkModelScope, setScopeModelsEnabled } from "./model-scope.js";
 import { setMaxSubagentDepth } from "./nested-tools.js";
@@ -36,9 +36,9 @@ import { createOutputFilePath, ensureOutputFile, getOutputTranscriptDefault, set
 import { applyDelegationPolicy } from "./prompts.js";
 import { SubagentScheduler } from "./schedule.js";
 import { resolveStorePath, ScheduleStore } from "./schedule-store.js";
-import { applyAndEmitLoaded, loadSettings } from "./settings.js";
+import { loadSettings } from "./settings.js";
 import { getForegroundOutcomeNote, getStatusNote, partialOutputSuffix } from "./status-note.js";
-import { type AgentConfig, type AgentInvocation, type AgentMentionMode, type AgentRecord, type JoinMode, type NotificationDetails, type SubagentType, type ViewerMarkdownMode } from "./types.js";
+import { type AgentConfig, type AgentInvocation, type AgentRecord, type JoinMode, type NotificationDetails, type SubagentType, type ViewerMarkdownMode } from "./types.js";
 import {
   type AgentActivity,
   type AgentDetails,
@@ -60,7 +60,7 @@ import { ConversationViewer, getConversationOverlayOptions } from "./ui/conversa
 import { FleetList, type FleetUICtx } from "./ui/fleet-list.js";
 import { showSchedulesMenu } from "./ui/schedule-menu.js";
 import { selectItem } from "./ui/select-item.js";
-import { getLifetimeCost, getLifetimeTotal, getSessionContextPercent, type LifetimeUsage, PendingUsagePool, toReportedUsage } from "./usage.js";
+import { getLifetimeCost, getLifetimeTotal, getSessionContextPercent, type LifetimeUsage, toReportedUsage } from "./usage.js";
 import { escapeXml } from "./xml.js";
 
 // ---- Shared helpers ----
@@ -347,46 +347,39 @@ export default function (pi: ExtensionAPI) {
     }
   );
 
-  // Read directly rather than waiting for applyAndEmitLoaded below: this decides
-  // the initial load, which happens hundreds of lines before settings are applied.
-  let strictAgentFiles = loadSettings().strictAgentFiles === true;
+  // Startup alone is strict. A later bad edit must not abort an unrelated spawn.
+  const settings = loadSettings();
+  const initialAgents = loadCustomAgents(process.cwd(), settings.strictAgentFiles ?? false);
+  if (settings.disableDefaultAgents !== undefined) setDefaultsDisabled(settings.disableDefaultAgents);
+  registerAgents(initialAgents);
+  const reloadCustomAgents = () => registerAgents(loadCustomAgents(process.cwd()));
 
-  /** Reload agents from project/global custom agent dirs and merge with defaults (called on init and each Agent invocation). */
-  const reloadCustomAgents = (strict = false) => {
-    const userAgents = loadCustomAgents(process.cwd(), strict);
-    registerAgents(userAgents);
-  };
+  if (settings.defaultMaxTurns !== undefined) setDefaultMaxTurns(settings.defaultMaxTurns);
+  if (settings.graceTurns !== undefined) setGraceTurns(settings.graceTurns);
+  if (settings.scopeModels !== undefined) setScopeModelsEnabled(settings.scopeModels);
+  if (settings.rememberAgents !== undefined) setRememberAgents(settings.rememberAgents);
+  if (settings.outputTranscript !== undefined) setOutputTranscriptDefault(settings.outputTranscript);
+  if (settings.maxSubagentDepth !== undefined) setMaxSubagentDepth(settings.maxSubagentDepth);
+  if (settings.fallbackSubagent !== undefined) setFallbackSubagent(settings.fallbackSubagent);
 
-  // Initial load — the only strict one. A bad edit mid-session must not kill the
-  // session on the next unrelated spawn, so every later reload keeps warning.
-  reloadCustomAgents(strictAgentFiles);
+  const agentMentionMode = settings.agentMentions ?? "model";
+  const defaultJoinMode = settings.defaultJoinMode ?? "smart";
+  const backgroundByDefault = settings.backgroundByDefault ?? true;
+  const schedulingEnabled = settings.schedulingEnabled ?? true;
 
   // ---- Agent activity tracking ----
   const agentActivity = new Map<string, AgentActivity>();
 
-  // ---- Usage reporting (both off by default; see SubagentsSettings) ----
-  /** Attach subagent spend to tool results, so the parent session counts it. */
-  let reportUsage = false;
-  function setReportUsage(b: boolean): void {
-    reportUsage = b;
-    // Whatever accumulated while it was on is stale the moment it goes off:
-    // draining it later would bill the parent for a window the user opted out
-    // of, in one lump, on some unrelated later tool call.
-    if (!b) pendingUsage.drain();
-  }
-  /** Show `~$X` next to token counts in the subagent surfaces. */
-  let showCost = false;
-  function isShowCostEnabled(): boolean { return showCost; }
-  function setShowCost(b: boolean): void { showCost = b; fleet.update(); }
+  let reportUsage = settings.reportUsage ?? false;
+  const showCost = settings.showCost ?? false;
   /**
    * How much of the conversation viewer renders as Markdown. Read through a
    * getter by the viewer rather than captured like `showCost`, because the
    * viewer's `m` key writes back here while the overlay is on screen.
    */
-  let viewerMarkdown: ViewerMarkdownMode = "assistant";
+  let viewerMarkdown: ViewerMarkdownMode = settings.viewerMarkdown ?? "assistant";
   function getViewerMarkdown(): ViewerMarkdownMode { return viewerMarkdown; }
   function setViewerMarkdown(mode: ViewerMarkdownMode): void { viewerMarkdown = mode; }
-  const pendingUsage = new PendingUsagePool();
 
   let currentCtx: ExtensionContext | undefined;
   const completionOutbox = new CompletionOutbox(
@@ -397,7 +390,7 @@ export default function (pi: ExtensionAPI) {
   pi.on("before_agent_start", (event, ctx) => {
     currentCtx = ctx;
     completionOutbox.start();
-    if (event.systemPromptOptions) return applyDelegationPolicy(event.systemPromptOptions, false);
+    return applyDelegationPolicy(event.systemPromptOptions, false);
   });
   pi.on("agent_start", (_event, ctx) => {
     currentCtx = ctx;
@@ -502,17 +495,7 @@ export default function (pi: ExtensionAPI) {
     const tokens = total > 0
       ? { input: u.input, output: u.output, total }
       : undefined;
-    // The whole run's spend as a pi `Usage` — pi's convention for handing spend
-    // to a consumer, so `usage.cost.total` and `usage.cacheRead` are where a
-    // listener already expects them and anything pi adds to `Usage` arrives
-    // without a change here. Omitted when nothing was spent, so "spent nothing"
-    // and "never ran" stay distinguishable. Ungated by `showCost`: that setting
-    // governs what a human is shown, not what the event carries.
-    //
-    // `tokens` above is the other convention, kept as it shipped: a flat view
-    // model like pi's own `SessionStats`, carrying the DISPLAY total, which
-    // excludes cacheRead (#38). The two answer different questions and neither
-    // derives from the other.
+    // Public events include billed cache reads, unlike the display total above.
     const usage = toReportedUsage(u);
     return {
       id: record.id,
@@ -570,7 +553,7 @@ export default function (pi: ExtensionAPI) {
     }
     // 'held' → do nothing, group will fire later
     // 'delivered' → group callback already fired
-  }, undefined, (record) => {
+  }, settings.maxConcurrent, (record) => {
     if (!isTopLevelAgent(record)) return;
     // Agent-tool spawns refresh these surfaces in their tool handler, but RPC
     // and scheduler spawns enter through the manager directly.
@@ -595,16 +578,18 @@ export default function (pi: ExtensionAPI) {
       tokensBefore: info.tokensBefore,
       compactionCount: record.compactionCount,
     });
-  }, (record, usage) => {
-    // Every assistant message from every agent — nested included, exactly once.
-    // Parked here until a tool result can carry it back to the parent session;
-    // see `PendingUsagePool`. Skipped entirely when the feature is off, so no
-    // pool grows in a session that will never drain it.
-    if (reportUsage) pendingUsage.add(usage);
-    // Unlike lifecycle events, this hook includes owned children without ancestor
-    // rollups. reportUsage gates the parent's totals, not an external ledger.
+  }, (record, usage, source) => {
+    // Each child reports its own message once; lifetime totals also include descendants.
     const reported = toReportedUsage(usage);
     if (!reported) return;
+    if (reportUsage) {
+      try {
+        pi.appendUsage({ kind: "subagent", ...source, note: record.type });
+      } catch (error) {
+        // A write can fail after insertion. Retrying risks counting the same message twice.
+        console.warn("[pi-subagents] Failed to record subagent usage:", error);
+      }
+    }
     const invocation = record.invocation;
     pi.events.emit("subagents:usage", {
       id: record.id,
@@ -618,6 +603,7 @@ export default function (pi: ExtensionAPI) {
       usage: reported,
     });
   });
+  if (settings.maxConcurrentForeground !== undefined) manager.setMaxConcurrentForeground(settings.maxConcurrentForeground);
 
   // Expose manager via Symbol.for() global registry for cross-package access.
   // Standard Node.js pattern for cross-package singletons (used by OpenTelemetry, etc.).
@@ -679,6 +665,7 @@ export default function (pi: ExtensionAPI) {
     delete safeOptions.depth;
     delete safeOptions.maxSubagentDepth;
     delete safeOptions.configCwd;
+    delete safeOptions.nestedProfile;
     // Also internal: it names a transcript directory, so a forged value would
     // be a path-traversal primitive.
     delete safeOptions.rootSessionId;
@@ -798,7 +785,7 @@ export default function (pi: ExtensionAPI) {
       // also avoids the race where a consumer loaded after us misses the event.
       pi.events.emit("subagents:ready", {});
     }
-    if (isSchedulingEnabled() && !scheduler.isActive()) startScheduler(ctx);
+    if (schedulingEnabled && !scheduler.isActive()) startScheduler(ctx);
     // Stack `@handle` suggestions on pi's built-in autocomplete. Registered at
     // most once per activation: pi appends wrappers to a list it never prunes,
     // so a second call would layer a duplicate provider on the first. TUI only
@@ -810,7 +797,7 @@ export default function (pi: ExtensionAPI) {
           current,
           // The autocomplete description cannot carry ANSI.
           () => mentionRoster(manager, mentionTypes(), type => getConfig(type).displayName),
-          isAgentMentionsEnabled,
+          () => agentMentionMode !== "off",
         ),
       );
     }
@@ -835,7 +822,7 @@ export default function (pi: ExtensionAPI) {
   pi.on("input", async (event, ctx) => {
     // Never hijack text the extension layer itself submitted (pi.sendMessage,
     // scheduled prompts) — only something a person typed can be a mention.
-    if (event.source === "extension" || !isAgentMentionsEnabled()) return { action: "continue" };
+    if (event.source === "extension" || agentMentionMode === "off") return { action: "continue" };
     // Claiming the turn is TUI only, matching the `@` completion that teaches
     // the syntax. Pi defaults `session.prompt()` to source "interactive", so a
     // headless `pi -p "@general-purpose …"` reaches here too — and claiming it would
@@ -850,7 +837,7 @@ export default function (pi: ExtensionAPI) {
     // only branch allowed to act headlessly; everything else falls through to
     // the main model exactly as it did before mentions existed.
     const canDispatchDirectly = ctx.mode === "tui";
-    if (!canDispatchDirectly && getAgentMentionMode() !== "model") return { action: "continue" };
+    if (!canDispatchDirectly && agentMentionMode !== "model") return { action: "continue" };
 
     const mention = parseMention(event.text);
     if (!mention) return { action: "continue" };
@@ -878,6 +865,11 @@ export default function (pi: ExtensionAPI) {
     if (resolved?.kind === "live") {
       const record = resolved.record;
       const target = `@${record.alias ?? record.handle ?? mention.handle}`;
+
+      if (record.stopping) {
+        ctx.ui.notify(`Could not resume ${target} — it is still stopping.`, "warning");
+        return { action: "handled" };
+      }
 
       if (record.status === "running" || record.status === "queued") {
         // Steering interrupts after the current tool call, exactly like the
@@ -992,7 +984,7 @@ export default function (pi: ExtensionAPI) {
     // conversation instead (mention-clone.ts): same messages, same system
     // prompt, off-screen, holding only the `Agent` tool. Nothing reaches the
     // chat, and what it starts is an ordinary top-level agent.
-    if (getAgentMentionMode() === "model") {
+    if (agentMentionMode === "model") {
       const label = `@${handleBase(type)}`;
       // "Prompting", not "Starting": in this mode nothing starts until the
       // off-screen clone has taken a whole model turn writing the agent's
@@ -1003,7 +995,7 @@ export default function (pi: ExtensionAPI) {
       // Not awaited: the clone runs a full model turn, and prompt() is blocked
       // until this hook returns. The user gets their prompt back immediately
       // and the agent appears in FleetView when it starts.
-      void runMentionClone({ ctx, type, message: mention.message, agentTool: registeredAgentTool })
+      void runMentionClone({ ctx, type, message: mention.message, agentTool })
         .then((result) => {
           if (result.spawned) return;
           // A clone that could not run must not swallow the mention: start the
@@ -1075,6 +1067,8 @@ export default function (pi: ExtensionAPI) {
     // pi awaits this handler, and the process exits right after — unawaited, those
     // handlers would never run. Internally bounded, so a hung one can't strand quit.
     await manager.dispose();
+    // Count final messages during disposal, but never write into a replacement session.
+    reportUsage = false;
     // Other shutdown handlers may have flushed before the final child usage.
     // Bus listeners are not awaited, so consumers must flush synchronously on quit.
     pi.events.emit("subagents:disposed", {});
@@ -1087,53 +1081,9 @@ export default function (pi: ExtensionAPI) {
 
   // Claude Code-style FleetView: navigable list of main + subagents below the editor.
   // Both entry points share the live session mode without writing configuration.
-  const fleet = new FleetList(manager, agentActivity, isShowCostEnabled, getViewerMarkdown,
+  const fleet = new FleetList(manager, agentActivity, () => showCost, getViewerMarkdown,
     setViewerMarkdown, getFullscreenScrollbar);
-
-  // Claude Code-style `@handle message` prompt mentions. Read live by both the
-  // `input` hook and the stacked autocomplete provider, so the toggle applies
-  // immediately — the provider itself can never be unregistered (pi's wrapper
-  // list is append-only), it just delegates everything when this is off.
-  let agentMentionMode: AgentMentionMode = "model";
-  function getAgentMentionMode(): AgentMentionMode { return agentMentionMode; }
-  function setAgentMentionMode(mode: AgentMentionMode): void { agentMentionMode = mode; }
-  // `model` and `direct` differ only in who starts a not-yet-running agent, so
-  // everything that just asks "are mentions live at all" — the suggestion list,
-  // the steer and resume branches — reads this instead of the mode.
-  function isAgentMentionsEnabled(): boolean { return agentMentionMode !== "off"; }
-
-  // Global default for writing the subagent .output transcript lives in
-  // output-file.ts (both spawn paths read it). A custom agent's
-  // `output_transcript` frontmatter overrides it per spawn; when the frontmatter
-  // is silent, this default applies. Read live at spawn time.
-
-  // ---- Join mode configuration ----
-  let defaultJoinMode: JoinMode = 'smart';
-  function setDefaultJoinMode(mode: JoinMode) { defaultJoinMode = mode; }
-
-  // What an unqualified top-level spawn means. Defaults to background,
-  // following Claude Code; `backgroundByDefault: false` restores the previous
-  // foreground default. Nested spawns ignore this — see nested-tools.ts.
-  let backgroundByDefault = true;
-  function getBackgroundByDefault(): boolean { return backgroundByDefault; }
-  function setBackgroundByDefault(b: boolean) { backgroundByDefault = b; }
-
-  // Master switch for the schedule subagent feature. Defaults to enabled.
-  // Read once at extension init (before tool registration) so the Agent tool's
-  // param schema reflects the global setting.
-  let schedulingEnabled = true;
-  function isSchedulingEnabled(): boolean { return schedulingEnabled; }
-  function setSchedulingEnabled(b: boolean) { schedulingEnabled = b; }
-
-  // ---- Disable default agents configuration ----
-  // When enabled, only custom agents are registered.
-  // Defaults to false; opt-in via global subagents.json.
-  // State lives in agent-types.ts (isDefaultsDisabled) because registerAgents
-  // needs it; this wrapper just re-registers after flipping it.
-  function setDisableDefaultAgents(b: boolean): void {
-    setDefaultsDisabled(b);
-    reloadCustomAgents(); // re-register with new setting
-  }
+  if (settings.fleetView !== undefined) fleet.setEnabled(settings.fleetView);
 
   // ---- Batch tracking for smart join mode ----
   // Collects background agent IDs spawned in the current turn for smart grouping.
@@ -1202,7 +1152,7 @@ export default function (pi: ExtensionAPI) {
     ctx: ExtensionContext,
     existing: AgentRecord,
     prompt: string,
-    opts: { outputTranscript: boolean; maxTurns?: number; toolCallId?: string },
+    opts: { outputTranscript: boolean; maxTurns?: number; toolCallId?: string; onAccepted?: () => void },
   ): Promise<AgentRecord | undefined> {
     const id = existing.id;
     const joinMode = resolveJoinMode(defaultJoinMode, true);
@@ -1253,6 +1203,7 @@ export default function (pi: ExtensionAPI) {
       },
     });
     if (!record) return undefined;
+    opts.onAccepted?.();
 
     if (joinMode != null && joinMode !== 'async') {
       currentBatchAgents.push({ id, joinMode, snapshot: snapshotCompletion(record) });
@@ -1305,33 +1256,7 @@ export default function (pi: ExtensionAPI) {
     return name.replace(/-\d{8}$/, "");
   }
 
-  // Apply persisted settings on startup and emit `subagents:settings_loaded`.
-  // Global only; missing → defaults; corrupt file emits a warning
-  // to stderr and falls back to defaults.
-  applyAndEmitLoaded(
-    {
-      setMaxConcurrent: (n) => manager.setMaxConcurrent(n),
-      setMaxConcurrentForeground: (n) => manager.setMaxConcurrentForeground(n),
-      setDefaultMaxTurns,
-      setGraceTurns,
-      setDefaultJoinMode,
-      setBackgroundByDefault,
-      setSchedulingEnabled,
-      setScopeModels: setScopeModelsEnabled,
-      setStrictAgentFiles: (b) => { strictAgentFiles = b; },
-      setDisableDefaultAgents: setDisableDefaultAgents,
-      setFleetView: (b) => fleet.setEnabled(b),
-      setAgentMentions: setAgentMentionMode,
-      setRememberAgents,
-      setOutputTranscript: setOutputTranscriptDefault,
-      setMaxSubagentDepth: setMaxSubagentDepth,
-      setFallbackSubagent: setFallbackSubagent,
-      setReportUsage,
-      setShowCost,
-      setViewerMarkdown,
-    },
-    (event, payload) => pi.events.emit(event, payload),
-  );
+  pi.events.emit("subagents:settings_loaded", { settings });
 
   // ---- Agent tool ----
 
@@ -1348,7 +1273,7 @@ export default function (pi: ExtensionAPI) {
     ),
   };
   const scheduleParam: Partial<typeof scheduleParamShape> =
-    isSchedulingEnabled() ? scheduleParamShape : {};
+    schedulingEnabled ? scheduleParamShape : {};
 
   const compactAgentToolDescription = `Delegate a self-contained task. Calls in one message run concurrently. Verify edits and summarize results. Agent-file pins override arguments.
 Types (.pi/agents/ or global):
@@ -1385,7 +1310,7 @@ ${buildCompactTypeListText()}`;
       ),
       run_in_background: Type.Optional(
         Type.Boolean({
-          description: `Default ${getBackgroundByDefault()}. True returns ID and notifies on completion. Never guess results. False blocks for immediate dependencies.`,
+          description: `Default ${backgroundByDefault}. True returns ID and notifies on completion. Never guess results. False blocks for immediate dependencies.`,
         }),
       ),
       resume: Type.Optional(
@@ -1516,7 +1441,7 @@ ${buildCompactTypeListText()}`;
 
     // ---- Execute ----
 
-    execute: async (toolCallId, params, signal, onUpdate, ctx) => {
+    execute: async (toolCallId, params, signal, onUpdate, ctx: MentionToolContext) => {
       assertNoWorktree(params);
       currentCtx = ctx;
       if (ctx.hasUI) fleet.setUICtx(ctx.ui as unknown as FleetUICtx);
@@ -1557,7 +1482,7 @@ ${buildCompactTypeListText()}`;
       const customConfig = getAgentConfig(subagentType);
 
       const resolvedConfig = resolveAgentInvocationConfig(customConfig, params, {
-        defaultRunInBackground: getBackgroundByDefault(),
+        defaultRunInBackground: backgroundByDefault,
       });
 
       // Resolve model from agent config first; tool-call params only fill gaps.
@@ -1588,7 +1513,8 @@ ${buildCompactTypeListText()}`;
 
       const thinking = resolvedConfig.thinking;
       const inheritContext = resolvedConfig.inheritContext;
-      const runInBackground = resolvedConfig.runInBackground;
+      // A clone is discarded, so even a foreground profile needs background delivery.
+      const runInBackground = !!ctx.onMentionAccepted || resolvedConfig.runInBackground;
       const isolated = resolvedConfig.isolated;
       // Whether this spawn writes its .output transcript. Per-agent
       // frontmatter (`output_transcript`) wins; otherwise the global
@@ -1676,7 +1602,7 @@ ${buildCompactTypeListText()}`;
 
       // ---- Schedule: register a job, don't spawn now ----
       if (params.schedule) {
-        if (!isSchedulingEnabled()) {
+        if (!schedulingEnabled) {
           return textResult(`Scheduling is disabled. Set "schedulingEnabled": true in ${join(getAgentDir(), "subagents.json")} and restart pi.`);
         }
         if (params.resume) {
@@ -1705,6 +1631,7 @@ ${buildCompactTypeListText()}`;
             max_turns: effectiveMaxTurns,
             isolated: isolated,
           });
+          ctx.onMentionAccepted?.();
           const next = scheduler.getNextRun(job.id);
           return textResult(
             `${fallbackNote}Scheduled "${job.name}" (id: ${job.id}, type: ${job.scheduleType}). ` +
@@ -1727,6 +1654,7 @@ ${buildCompactTypeListText()}`;
         }
 
         const resumeMaxTurns = resumeTurnLimit(existing, params.max_turns);
+        if (existing.stopping) return textResult(`Agent "${params.resume}" is still stopping. Retry after it finishes.`);
         if (existing.status === "running" || existing.status === "queued") {
           return textResult(
             `Agent "${params.resume}" is still ${existing.status} — it can only be resumed once its current run finishes.\n` +
@@ -1744,6 +1672,7 @@ ${buildCompactTypeListText()}`;
             outputTranscript,
             maxTurns: resumeMaxTurns,
             toolCallId,
+            onAccepted: ctx.onMentionAccepted,
           });
           if (!record) {
             return textResult(`Failed to resume agent "${params.resume}".`);
@@ -1843,6 +1772,7 @@ ${buildCompactTypeListText()}`;
           rootSessionId: ctx.sessionManager.getSessionId(),
           ...bgCallbacks,
         });
+        ctx.onMentionAccepted?.();
 
         // Set output file + join mode synchronously after spawn, before the
         // event loop yields — onSessionCreated is async so this is safe.
@@ -2038,43 +1968,11 @@ ${buildCompactTypeListText()}`;
       );
     },
   });
-  /**
-   * Wrap a tool so its results carry back whatever subagent spend the parent
-   * session has not been told about yet (see `PendingUsagePool`).
-   *
-   * Pi copies `AgentToolResult.usage` onto the persisted tool-result message and
-   * folds it into `getSessionStats()`, which is what the footer, the statusline
-   * and `/cost` read — so this is the whole of "report usage to the parent".
-   *
-   * Nothing is attached to a call with no tool-call id. That is the `@handle`
-   * mention path (`mention-clone.ts`), which invokes this tool from a fork of the
-   * conversation that is discarded moments later: the result never becomes a
-   * message in the real session, so usage hung on it would be spend the user paid
-   * for and nobody counted. Skipping leaves it pending for the next real result.
-   */
-  function withUsageReporting<T extends { execute: (...args: any[]) => any }>(tool: T): T {
-    return {
-      ...tool,
-      execute: async (toolCallId: string | undefined, ...rest: any[]) => {
-        const result = await tool.execute(toolCallId, ...rest);
-        if (!reportUsage || !toolCallId) return result;
-        const usage = pendingUsage.drain();
-        return usage ? { ...result, usage } : result;
-      },
-    };
-  }
-  function registerToolReportingUsage(tool: any): void {
-    pi.registerTool(withUsageReporting(tool));
-  }
-
-  // The mention path is handed THIS object, not the bare `agentTool` — see the
-  // mention-clone header on why the clone must call the registered tool.
-  const registeredAgentTool = withUsageReporting(agentTool);
-  pi.registerTool(registeredAgentTool);
+  pi.registerTool(agentTool);
 
   // ---- get_subagent_result tool ----
 
-  registerToolReportingUsage(defineTool({
+  pi.registerTool({
     name: SUBAGENT_TOOL_NAMES.GET_RESULT,
     label: "Get Agent Result",
     description: "Get status or full result beyond notification preview by ID or handle (name/type).",
@@ -2148,11 +2046,11 @@ ${buildCompactTypeListText()}`;
 
       return textResult(output);
     },
-  }));
+  });
 
   // ---- steer_subagent tool ----
 
-  registerToolReportingUsage(defineTool({
+  pi.registerTool({
     name: SUBAGENT_TOOL_NAMES.STEER,
     label: "Steer Agent",
     description: "Redirect running agent by ID or handle (name/type) with user input after current tool call.",
@@ -2199,7 +2097,7 @@ ${buildCompactTypeListText()}`;
         return textResult(`Failed to steer agent: ${err instanceof Error ? err.message : String(err)}`);
       }
     },
-  }));
+  });
 
   // ---- /agents interactive menu ----
 
@@ -2432,7 +2330,6 @@ ${buildCompactTypeListText()}`;
       const content = readFileSync(file.path, "utf-8");
       const edited = await ctx.ui.editor(`Edit ${name}`, content);
       if (edited !== undefined && edited !== content) {
-        const { writeFileSync } = await import("node:fs");
         writeFileSync(file.path, edited, "utf-8");
         reloadCustomAgents();
         ctx.ui.notify(`Updated ${file.path}`, "info");
@@ -2481,7 +2378,6 @@ ${buildCompactTypeListText()}`;
 
     const content = serializeAgentFile(cfg);
 
-    const { writeFileSync } = await import("node:fs");
     writeFileSync(targetPath, content, "utf-8");
     reloadCustomAgents();
     ctx.ui.notify(`Ejected ${name} to ${targetPath}`, "info");
@@ -2498,13 +2394,11 @@ ${buildCompactTypeListText()}`;
         ctx.ui.notify(`${name} is already disabled.`, "info");
         return;
       }
-      if (outcome === "no-frontmatter") {
-        // Nothing to edit — say so rather than rewriting the file unchanged and
-        // reporting success for a change that never happened.
-        ctx.ui.notify(`Cannot disable ${name}: ${file.path} has no frontmatter block.`, "error");
+      if (outcome !== "disabled") {
+        const reason = outcome === "no-frontmatter" ? "has no frontmatter block" : "needs a manual edit to enabled";
+        ctx.ui.notify(`Cannot disable ${name}: ${file.path} ${reason}.`, "error");
         return;
       }
-      const { writeFileSync } = await import("node:fs");
       writeFileSync(file.path, updated, "utf-8");
       reloadCustomAgents();
       ctx.ui.notify(`Disabled ${name} (${file.path})`, "info");
@@ -2522,7 +2416,6 @@ ${buildCompactTypeListText()}`;
     mkdirSync(targetDir, { recursive: true });
 
     const targetPath = join(targetDir, `${name}.md`);
-    const { writeFileSync } = await import("node:fs");
     writeFileSync(targetPath, "---\nenabled: false\n---\n", "utf-8");
     reloadCustomAgents();
     ctx.ui.notify(`Disabled ${name} (${targetPath})`, "info");
@@ -2536,12 +2429,13 @@ ${buildCompactTypeListText()}`;
     const content = readFileSync(file.path, "utf-8");
     const { content: updated, changed } = enableInContent(content);
     if (!changed && !isEmptyStub(updated)) {
-      // The file carries no `enabled: false` to remove, so it was never disabled
-      // by us — reporting success here would hide a no-op.
-      ctx.ui.notify(`${name} is not disabled in ${file.path}.`, "info");
+      if (isDisabledContent(content)) {
+        ctx.ui.notify(`Cannot enable ${name}: edit enabled manually in ${file.path}.`, "error");
+      } else {
+        ctx.ui.notify(`${name} is not disabled in ${file.path}.`, "info");
+      }
       return;
     }
-    const { writeFileSync } = await import("node:fs");
 
     // If the file was just a stub ("---\n---\n"), delete it to restore the built-in default
     if (isEmptyStub(updated)) {
@@ -2728,7 +2622,6 @@ Write the file using the write tool. Only write the file, nothing else.`;
       if (!overwrite) return;
     }
 
-    const { writeFileSync } = await import("node:fs");
     writeFileSync(targetPath, content, "utf-8");
     reloadCustomAgents();
     ctx.ui.notify(`Created ${targetPath}`, "info");

@@ -288,9 +288,7 @@ export function getReadOnlyMemoryToolNames(existingToolNames: Set<string>): stri
 }
 
 /** Get built-in tool names for a type (case-insensitive). */
-export function getToolNamesForType(type: string): string[] {
-  const key = resolveKey(type);
-  const raw = key ? agents.get(key) : undefined;
+export function getToolNamesForType(type: string, raw = getAgentConfig(type)): string[] {
   const config = raw?.enabled !== false ? raw : undefined;
   // `undefined` (definition omitted the field) → all built-ins; an explicit `[]`
   // (`tools: none` or a `tools:` with only `ext:` entries) → zero built-ins.
@@ -308,8 +306,8 @@ export function getConfig(type: string): {
   skills: true | string[] | false;
   promptMode: "replace" | "append";
 } {
-  const key = resolveKey(type);
-  const config = key ? agents.get(key) : undefined;
+  const requested = getAgentConfig(type);
+  const config = requested && requested.enabled !== false ? requested : agents.get("general-purpose");
   if (config && config.enabled !== false) {
     return {
       displayName: config.displayName ?? config.name,
@@ -320,21 +318,6 @@ export function getConfig(type: string): {
       excludeExtensions: config.excludeExtensions,
       skills: config.skills,
       promptMode: config.promptMode,
-    };
-  }
-
-  // Fallback for unknown/disabled types — general-purpose config
-  const gp = agents.get("general-purpose");
-  if (gp && gp.enabled !== false) {
-    return {
-      displayName: gp.displayName ?? gp.name,
-      color: gp.color,
-      description: gp.description,
-      builtinToolNames: gp.builtinToolNames ?? BUILTIN_TOOL_NAMES,
-      extensions: gp.extensions,
-      excludeExtensions: gp.excludeExtensions,
-      skills: gp.skills,
-      promptMode: gp.promptMode,
     };
   }
 

@@ -3,18 +3,16 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { getCurrentSystemPrompt, getCurrentTools, type TranscriptContext } from "@earendil-works/pi-ai";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
-import { type ExtensionContext, type ExtensionToolContext, SessionManager, type ToolDefinition } from "@earendil-works/pi-coding-agent";
-import { Type } from "@sinclair/typebox";
+import { type ExtensionContext, type ExtensionToolContext, ModelRegistry, SessionManager, type ToolDefinition } from "@earendil-works/pi-coding-agent";
+import { Type } from "typebox";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { runMentionClone } from "../../src/mention-clone.js";
+import { type MentionToolContext, runMentionClone } from "../../src/mention-clone.js";
 import { fauxModelBackend } from "../helpers/faux-model-backend.js";
-import { registerFauxProvider } from "../helpers/pi-ai.js";
 
 vi.setConfig({ testTimeout: 30_000 });
 
 describe("mention cloning against real Pi", () => {
   let cwd: string;
-  let faux: ReturnType<typeof registerFauxProvider>;
   let parent: SessionManager;
   let requests: TranscriptContext[];
   let spawnedContext: ExtensionToolContext | undefined;
@@ -25,7 +23,14 @@ describe("mention cloning against real Pi", () => {
     parent = SessionManager.inMemory(cwd);
     requests = [];
     spawnedContext = undefined;
-    faux = registerFauxProvider({ provider: "faux", models: [{ id: "faux-1", contextWindow: 200_000 }] });
+  });
+
+  afterEach(() => {
+    rmSync(cwd, { recursive: true, force: true });
+  });
+
+  async function delegate() {
+    const { faux, model, modelRuntime } = await fauxModelBackend();
     faux.setResponses([
       (context) => {
         requests.push(structuredClone(context));
@@ -33,22 +38,12 @@ describe("mention cloning against real Pi", () => {
       },
       fauxAssistantMessage("Started."),
     ]);
-  });
-
-  afterEach(() => {
-    faux.unregister();
-    rmSync(cwd, { recursive: true, force: true });
-  });
-
-  async function delegate() {
-    const model = faux.getModel();
-    const backend = fauxModelBackend(model);
     const ctx = {
       cwd,
       model,
       thinkingLevel: "off",
       getSystemPrompt: () => "Live parent instructions",
-      modelRegistry: { ...backend.modelRegistry, runtime: backend.modelRuntime },
+      modelRegistry: new ModelRegistry(modelRuntime),
       sessionManager: parent,
     } as unknown as ExtensionContext;
     const agentTool: ToolDefinition = {
@@ -56,8 +51,9 @@ describe("mention cloning against real Pi", () => {
       label: "Agent",
       description: "Start an agent",
       parameters: Type.Object({ subagent_type: Type.String(), prompt: Type.String() }),
-      execute: async (_id, _params, _signal, _onUpdate, toolContext) => {
+      execute: async (_id, _params, _signal, _onUpdate, toolContext: MentionToolContext) => {
         spawnedContext = toolContext;
+        toolContext.onMentionAccepted?.();
         return { content: [{ type: "text", text: "Agent ID: child" }], details: undefined };
       },
     };

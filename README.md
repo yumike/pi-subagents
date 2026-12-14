@@ -43,7 +43,7 @@ Or load directly for development:
 pi -e ./src/index.ts
 ```
 
-Requires Pi **1.10.0 or newer**. CI checks both the pinned 1.10.0 baseline and the latest Pi release.
+Requires Pi **1.10.0 or newer**. CI checks both the pinned 1.10.0 baseline and the latest Pi release. Pi supplies the `typebox` v1 peer dependency; no separate install is needed when using Pi.
 
 ### Other hosts
 
@@ -186,7 +186,7 @@ It is a literal clone — the session's own entries and the same system prompt, 
 | `direct` | the agent starts here, immediately, with your message verbatim as its prompt. No model call at all, so no latency before it begins |
 | `off` | `@` means only "attach a file" again |
 
-Either way the started agent honours its own frontmatter — `model:`, `thinking:`, `max_turns:` all apply, since neither path passes them and the agent's config wins. Mentioning something as the very first thing in a session works: there is simply no history to carry, and the clone still runs on your model and system prompt. If it cannot deliver at all — a model can always answer in prose instead of calling the tool — the agent is started directly with your text and the toast says so, rather than leaving you with nothing running.
+Either way the started agent honours its own frontmatter — `model:`, `thinking:`, `max_turns:` all apply, since neither path passes them and the agent's config wins. Mentioning something as the very first thing in a session works: there is simply no history to carry, and the clone still runs on your model and system prompt. If the clone never calls `Agent` or the call fails before acceptance, the agent starts directly with your text and the toast says so. Once work is accepted, later errors never trigger a second start. Mention starts always use background delivery, even for a profile with `run_in_background: false`.
 
 `model` is also the only mode that works outside the TUI: `pi -p '@general-purpose find the auth entry points'` clones, spawns, and reports through the normal completion path, where a direct start would have detached the agent and printed nothing. Messaging and resuming stay TUI-only for that reason, in both modes.
 
@@ -340,6 +340,8 @@ allowed_subagents: support-file-finder, support-callsite-tracer   # or `all`
 ---
 ```
 
+Nested spawns read the selected profile from the parent's configuration root at dispatch time. The same profile determines admission and the child session's tools, even if another project has a profile with the same name.
+
 **The allowlist is a privilege boundary, not just a routing hint.** A child runs with *its own* `tools:`, `extensions:`, and `isolated:` — the parent's restrictions are not inherited — so delegation grants the parent the union of what the listed agents can do. The read-only agent above can write and run commands through any listed agent that can, and `all` reaches every enabled agent including `general-purpose`. Choose the list as carefully as you would choose `tools:` itself; that is the main reason this is default-off.
 
 `allowed_subagents` is runtime-enforced. A comma-separated list restricts nesting to those types; `all` (or `"*"` / `true`, matching how `extensions:` and `skills:` take booleans) allows any enabled agent; omitted, empty, `none`, or `false` means no nested tools are injected at all. Unknown, disabled, and out-of-list types are rejected rather than falling back — regardless of the global [fallback agent](#persistent-settings) setting, so a configured fallback can never hand a nested caller an agent outside its allowlist — and a nested `model:` is validated against [Model Scope](#model-scope) exactly like a top-level spawn. Result, resume, and steering operations are ownership-scoped, so a parent can control only its own children. Nested records remain internal to that parent and do not appear in top-level tools, lifecycle events, or agent UI — so when a parent finishes, is stopped, or ends a resumed turn, its nested children are stopped with it. They do write their own `.output` transcript (subject to the same `output_transcript` gate), filed under the root session's directory alongside their ancestors', so a nested run can still be inspected after the fact. Their token usage is folded into every ancestor's totals up to the top-level agent (lifecycle events, completion notifications, `/agents`), so nested spend stays attributable at any depth even though the children themselves stay hidden. A nested result that ends `stopped`, `aborted`, or `steered` is labelled as partial, the same guarantee top-level results carry.
@@ -378,19 +380,22 @@ isolated: true                    # hermetic: built-ins only, no extensions/skil
 A few rules the examples don't make obvious:
 
 - Tool restrictions apply to both direct calls and nested calls through codemode or `ctx.executeTool()`.
+- Quote wildcard lists in hand-written YAML (for example, `tools: "*, ext:search"`). Manual creation and Eject quote these lists automatically.
 - `extensions:` is the sole loading authority. `ext:foo` in `tools:` narrows what surfaces; it can't load `foo` on its own. Mismatches fire `extension-error:…` warnings.
 - Any `ext:` entry flips extension tools to an explicit allowlist — unnamed extensions still load (handlers fire) but expose no tools. So `tools: "*, ext:builtin:mcp/mcp__server__search"` exposes only `mcp__server__search` from native MCP, nothing from any other extension.
+- When tools share a name, only the implementation Pi selected counts. With an `ext:` allowlist, naming a different provider or the shadowed built-in does not authorize that implementation. Pi does not fall back to the losing registration.
 - Extension names match case-insensitively (`[builtin:MCP]` = `[builtin:mcp]`); tool names in `ext:foo/bar` stay case-sensitive.
 - Pi's native extensions are named `builtin:mcp`, `builtin:codemode`, and `builtin:tool-search` in `extensions:`, `exclude_extensions:`, and `ext:` selectors. Bare names such as `mcp` match third-party extensions only, not native ones. **Migration:** replace native-extension references such as `extensions: [mcp]` with `extensions: [builtin:mcp]` and `ext:mcp` with `ext:builtin:mcp`; likewise for codemode and tool-search. Tool names remain `codemode` and `tool_search`. Pi's built-in disabling and replacement settings still apply.
+- Child sessions share the parent's model runtime to inherit registered providers and credentials. A loaded extension's provider changes can affect the parent and outlive the child. Load only trusted extensions.
 - Child Pi settings and resource discovery inherit the parent's project-trust decision. Denied trust skips project settings and automatically discovered project extensions/skills; user-level resources remain available. This does not add trust filtering to custom agent discovery or named skill preloading, and explicit filesystem extension paths remain explicit loads, as in Pi's SDK. Project trust is not a sandbox.
 - Parent CLI `--no-extensions` / `-ne` suppress discovered/configured extensions and default native extensions in children. Explicit filesystem paths in an agent's `extensions:` still load and remain tool-scoped; names, `*`, and `ext:` selectors cannot restore disabled discovery. `--no-mcp` disables only native MCP, not third-party replacements. Parent `-e` sources are not newly forwarded. Flags used as option values or after `--` are not treated as disable switches.
 - Pi resolves replacement conflicts before per-agent filtering. Excluding a third-party replacement in an agent definition does not restore the native built-in it replaced. To use the native built-in, disable the conflicting replacement in Pi settings; this affects other sessions using those settings too.
 - Native MCP is skipped with a warning when the execution directory differs from the configuration directory, as with cross-directory RPC spawns. The default native MCP loader uses the execution directory; supporting separate roots would require a custom configuration loader. Skipping prevents loading the target's `mcp.json`. This also disables global and extension-registered native MCP servers for that run. Other extensions are unaffected.
 - Native MCP selectors use full registered names, such as `ext:builtin:mcp/mcp__server__search`. For codemode-exposed tools, also load `builtin:codemode` and allow `ext:builtin:codemode`. Codemode and tool search activate according to Pi settings or MCP exposure; deferred tools are not eagerly declared.
 - Extensions that register tools **lazily** work too. MCP-backed extensions typically can't enumerate their tools until their servers connect, so they register from `session_start` or `before_agent_start` rather than at load. Subagent scoping is re-derived as tools appear, so these surface normally — including under `ext:` selectors, which keep narrowing correctly no matter when a tool shows up.
-- Extensions bound into a subagent see **both ends** of that session's lifecycle: `session_start` when the agent starts, `session_shutdown` (reason `quit`) when its session is disposed — on quit, and when its record is evicted ~10 minutes after it finishes. Release per-session resources there; anything left armed outlives the session it belongs to. Handlers are given three seconds on quit, after which teardown proceeds regardless.
+- Extensions bound into a subagent see **both ends** of that session's lifecycle: `session_start` when the agent starts, `session_shutdown` (reason `quit`) when its session is disposed — on quit, and when its record is evicted ~10 minutes after it finishes. Release per-session resources there; anything left armed outlives the session it belongs to. If startup fails or is interrupted, the runner closes the unpublished session without starting a prompt. Quit waits up to three seconds for pending setup and child shutdown, then proceeds even if an extension is still blocked.
 - An installed **package** extension matches by its package short name (`@scope/pi-subagents` → `[pi-subagents]`), in addition to its path-derived name (a package whose entry is `src/index.ts` also answers to `[src]`). Prefer the package name — the path-derived one is incidental.
-- Plain `tools:` typos fail loudly: `tools: reed, grep` fires `tools-error:…` instead of silently producing an under-tooled agent.
+- Plain `tools:` entries must be exact built-in names. Unknown names, globs like `b*` and modifiers like `+read` are ignored with a `tools-error:…` warning, not interpreted as Pi selectors. The explicit `*` and `all` aliases still select all seven built-ins.
 - `exclude_extensions:` wins over `extensions:` and over `ext:` selectors — an excluded extension never loads and a `tools: ext:` entry can't pull it back. Plain names only (no paths, no `*`); a name matching nothing fires an `extension-error:…` warning.
 - `exclude_extensions:` is **not a sandbox**: excluded extensions' factory code still executes once during loading. Exclusion suppresses their tools and their bound lifecycle hooks (`pi.on` handlers like `session_start` only fire for extensions bound to the session), but not other load-time side effects — a factory that subscribes directly to the shared `pi.events` bus stays live. Don't rely on it to contain an untrusted extension.
 - Array and string forms are equivalent: `[a, b]` == `"a, b"`.
@@ -422,7 +427,7 @@ Launch a sub-agent. Choose `model` for the delegated task's complexity, required
 | `thinking` | string | no | Thinking level: off, minimal, low, medium, high, xhigh, max (availability depends on pi version and model) |
 | `max_turns` | number | no | Max agentic turns per run, including each resume; `0` means unlimited. Agent frontmatter takes precedence; omitted values inherit the configured or stored budget |
 | `run_in_background` | boolean | no | Defaults to `true`; `false` blocks and returns the result inline |
-| `resume` | string | no | Agent ID to resume a previous session with a fresh turn budget; uses the existing agent's type, ignoring `subagent_type` |
+| `resume` | string | no | Agent ID to resume a previous session with a fresh turn budget; uses the existing agent's type, ignoring `subagent_type`. After a stop, retry once the previous turn has finished unwinding. |
 | `isolated` | boolean | no | No extension/MCP tools |
 | `inherit_context` | boolean | no | Fork parent conversation into agent |
 
@@ -470,7 +475,7 @@ Create new agent                            ← manual wizard or AI-generated
   - **Custom agents**: Edit, Disable, Delete
   - **Disabled agents**: Enable, Edit, Delete
 - **Eject** — writes the embedded default config as a `.md` file to project or personal location, so you can customize it
-- **Disable/Enable** — toggle agent availability. Disabled agents stay visible in the list (marked `✕`) and can be re-enabled
+- **Disable/Enable** — toggle agent availability. Disabled agents stay visible in the list (marked `✕`) and can be re-enabled. An explicit `enabled: true` is replaced rather than duplicated. The editor preserves comments, UTF-8 BOM and line endings, and asks for a manual edit if it cannot safely change the YAML.
 - **Create new agent** — choose project/personal location, then manual wizard (step-by-step prompts for name, tools, model, thinking, system prompt) or AI-generated (describe what the agent should do and a sub-agent writes the `.md` file). Any name is allowed, including default agent names (overrides them)
 
 ## Graceful Max Turns
@@ -544,11 +549,11 @@ When on, each subagent spawn's effective model is validated against pi's own `en
 
 **Pattern format:** only exact `provider/modelId` entries are honored (e.g. `anthropic/claude-haiku-4-5-20251001`). Glob patterns (`*sonnet*`), bare model IDs, and `:thinking` suffixes — which pi itself supports — are silently dropped here. pi's `/scoped-models` picker writes exact entries, so the limitation is invisible if you configure scope through the UI. Hand-edited globs produce an empty allowed set (scope check becomes a no-op).
 
-**No-op safety:** if `enabledModels` is missing or empty in pi's settings, scope check skips entirely — no false positives, no spurious errors.
+Each check matches exact `provider/modelId` entries against the current registry's available models, so sign-in and provider changes take effect without editing settings. Non-string entries are ignored. If the list is missing, empty or has no available matches, the scope check is skipped.
 
 ## Persistent Settings
 
-Operational settings are read at extension initialization from `<getAgentDir()>/subagents.json` (default `~/.pi/agent/subagents.json`, honoring `PI_CODING_AGENT_DIR`). Edit this global file manually, then reload the extension or restart pi to apply changes; the extension does not write settings or expose a settings write API. Existing `<cwd>/.pi/subagents.json` files are ignored, not deleted or migrated. Manually copy any wanted preferences into the global file. Project agent files and Pi's own settings remain separate.
+Operational settings are read once per extension activation, before agent discovery, from `<getAgentDir()>/subagents.json` (default `~/.pi/agent/subagents.json`, honoring `PI_CODING_AGENT_DIR`). Edit this global file manually, then reload the extension or restart pi to apply changes; the extension does not write settings or expose a settings write API. Existing `<cwd>/.pi/subagents.json` files are ignored, not deleted or migrated. Manually copy any wanted preferences into the global file. Project agent files and Pi's own settings remain separate.
 
 Missing fields fall back to the hardcoded defaults (max concurrency `10`, max foreground concurrency `0` = unlimited, default max turns unlimited, grace turns `5`, nested depth `2`, join mode `smart`, defaults enabled).
 
@@ -568,9 +573,9 @@ Missing fields fall back to the hardcoded defaults (max concurrency `10`, max fo
 
 **Output transcript** (`outputTranscript`, default `true`): the global default for writing each subagent's `.output` transcript. Set `false` in `subagents.json` to make transcripts opt-in globally — useful when run transcripts shouldn't sit on disk for backup or DLP tooling to pick up. A custom agent's `output_transcript` frontmatter overrides this per agent. Governs only the transcript, not `persist_session` or memory files.
 
-**Report usage to session** (`reportUsage`, default `false`): whether subagent spend is added to *this* session's own totals. Subagents run in their own pi sessions, so by default pi's footer, statusline and `/cost` count only what the main model spent — a session that delegated most of its work reads as nearly free. Turn it on and each `Agent` / `get_subagent_result` / `steer_subagent` result carries the spend accumulated since the last one, which pi folds into `getSessionStats()`; `/cost` attributes it to the **Tools/summaries** bucket.
+**Report usage to session** (`reportUsage`, default `false`): include subagent spend in the parent session's totals. When enabled, the extension calls `pi.appendUsage` immediately for each child assistant message with nonzero usage, including background, nested and resumed work. No subsequent tool call is needed. Each entry records the message's `provider` and `responseModel ?? model`, with `kind: "subagent"` and the agent type as `note`.
 
-Three things worth knowing about the numbers. Every token component is reported, `cacheRead` included — the cached prefix genuinely is re-read and re-billed on every call, and pi counts it the same way for the session's own messages, so withholding it would make a subagent's rows count differently from every other row in one total. (The extension's *own* token displays still leave it out, which is a different question: there it inflates a reading of how much work was done.) Cost is pi's own per-message figure, priced from the model's listed rates; a model pi has no rates for contributes zero rather than an estimate. Reported child usage does not inflate the parent's context-window percentage; actual returned tool-result text does consume parent context. Agents that finish in the background have no tool result of their own to ride on, so their spend is carried by the next one you make — the footer catches up on the following call, not the moment they finish.
+Session totals include `cacheRead` and pi's reported cost. The extension's token displays still exclude `cacheRead`. Reporting does not change parent context usage or add separate charges for mention clones or summaries. Tool results no longer carry `usage`; extensions tracking spend should listen to [`subagents:usage`](#events).
 
 **Show cost** (`showCost`, default `false`): whether the subagent surfaces print an estimated cost beside their token counts — [FleetView](#fleetview), the conversation viewer, foreground results, `get_subagent_result`, and completion notifications:
 
@@ -644,7 +649,7 @@ Model/thinking metadata comes from the record's invocation snapshot, not each me
 
 `tokens.total` = `input + output + cacheWrite`. `cacheRead` is excluded — each turn's `cacheRead` is the cumulative cached prefix re-read on that one API call, so summing per-message would over-count it as a measure of work done. Use `contextUsage.percent` for current context size.
 
-`usage` answers the other question — what was billed — and so does include `cacheRead`, because the prefix really is re-read and re-charged on every call. It is a pi `Usage`, the same shape pi puts on `ToolResultEvent` and `AssistantMessage`, so `usage.cost.total` is where a listener already expects the money and anything pi adds to `Usage` arrives without a change here. Neither field derives from the other; `tokens` is a view model, `usage` is the data.
+`usage` includes `cacheRead` because the cached prefix is re-read on each call. It uses pi's `Usage` shape, with cost in `usage.cost.total`.
 
 ## Cross-Extension RPC
 
@@ -824,6 +829,7 @@ src/
   agent-runner.ts     # Session creation, execution, graceful max_turns, steer/resume
   agent-manager.ts    # Agent lifecycle, concurrency queue, completion notifications
   nested-tools.ts     # Delegation tools handed to subagents (nested spawn/collect/steer)
+  child-session.ts    # Parent runtime access and bounded child session shutdown
   child-context.ts    # AsyncLocalStorage flag marking work done for a child session
   abortable.ts        # Race a wait against Esc without cancelling the background child
   group-join.ts       # Group join manager: batched completion notifications with timeout

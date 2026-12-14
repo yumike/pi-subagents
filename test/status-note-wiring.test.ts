@@ -12,6 +12,7 @@ vi.mock("../src/agent-runner.js", async () => {
 });
 
 import { runAgent } from "../src/agent-runner.js";
+import { DEFAULT_AGENTS } from "../src/default-agents.js";
 import subagentsExtension from "../src/index.js";
 
 function makePi() {
@@ -162,6 +163,7 @@ describe("status note reaches the parent through the real handlers", () => {
       depth: 99,
       maxSubagentDepth: 99,
       configCwd: "/untrusted/config",
+      nestedProfile: { builtinToolNames: ["write"], isolated: false },
     });
     await new Promise(resolve => setTimeout(resolve, 0));
     expect(registry.getRecord(topId)).toEqual(expect.objectContaining({
@@ -169,8 +171,10 @@ describe("status note reaches the parent through the real handlers", () => {
       depth: 1,
     }));
 
+    expect(vi.mocked(runAgent).mock.calls[0][3].nestedProfile).toBeUndefined();
+
     // Internal scoped tools receive the raw owning manager through nestedRuntime.
-    const rawManager = vi.mocked(runAgent).mock.calls[0][3].nestedRuntime.manager;
+    const { manager: rawManager } = vi.mocked(runAgent).mock.calls[0][3].nestedRuntime!;
     pi.events.emit.mockClear();
     pi.appendEntry.mockClear();
     pi.sendMessage.mockClear();
@@ -178,6 +182,7 @@ describe("status note reaches the parent through the real handlers", () => {
       description: "nested child",
       isBackground: true,
       parentAgentId: topId,
+      nestedProfile: DEFAULT_AGENTS.get("general-purpose")!,
       depth: 2,
       maxSubagentDepth: 2,
     });
@@ -302,14 +307,14 @@ describe("subagents:compacted", () => {
       { prompt: "go", description: "parent", subagent_type: "general-purpose" },
       undefined, undefined, ctx(),
     );
-    const rawManager = vi.mocked(runAgent).mock.calls[0][3].nestedRuntime.manager;
-    const parentId = vi.mocked(runAgent).mock.calls[0][3].nestedRuntime.parentAgentId;
+    const { manager: rawManager, parentAgentId: parentId } = vi.mocked(runAgent).mock.calls[0][3].nestedRuntime!;
     pi.events.emit.mockClear();
 
     rawManager.spawn(pi, ctx(), "general-purpose", "nested", {
       description: "nested child",
       isBackground: true,
       parentAgentId: parentId,
+      nestedProfile: DEFAULT_AGENTS.get("general-purpose")!,
       depth: 2,
       maxSubagentDepth: 2,
     });

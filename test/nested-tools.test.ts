@@ -1,7 +1,7 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Value } from "@sinclair/typebox/value";
+import { Value } from "typebox/value";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { getAvailableTypes, registerAgents, setFallbackSubagent } from "../src/agent-types.js";
 import { loadCustomAgents } from "../src/custom-agents.js";
@@ -158,7 +158,7 @@ describe("child-safe nested Agent tools", () => {
     const otherCwd = mkdtempSync(join(tmpdir(), "nested-tools-config-"));
     const otherAgentDir = join(otherCwd, ".pi", "agents");
     mkdirSync(otherAgentDir, { recursive: true });
-    writeFileSync(join(otherAgentDir, "branch-only.md"), "---\ndescription: branch-only\n---\nbranch-only\n");
+    writeFileSync(join(otherAgentDir, "branch-only.md"), "---\ndescription: branch-only\ntools: grep\n---\nbranch-only\n");
     const before = getAvailableTypes();
 
     try {
@@ -172,6 +172,7 @@ describe("child-safe nested Agent tools", () => {
       // Resolved from the inherited root...
       expect(result.isError).toBe(false);
       // ...without leaking it into the shared registry.
+      expect(spawnAndWait.mock.calls[0][4].nestedProfile.builtinToolNames).toEqual(["grep"]);
       expect(getAvailableTypes()).toEqual(before);
       expect(getAvailableTypes()).not.toContain("branch-only");
     } finally {
@@ -287,8 +288,8 @@ describe("child-safe nested Agent tools", () => {
 
   it("keeps isolated without offering Git worktree isolation in the nested Agent schema", () => {
     const [agent] = tools();
-    expect(agent.parameters.properties).toHaveProperty("isolated");
-    expect(agent.parameters.properties).not.toHaveProperty("isolation");
+    expect(agent.parameters).toHaveProperty("properties.isolated");
+    expect(agent.parameters).not.toHaveProperty("properties.isolation");
   });
 
   it("accepts an unlimited zero budget in the nested Agent schema", () => {
