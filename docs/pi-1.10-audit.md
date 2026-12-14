@@ -1,0 +1,111 @@
+# Pi 1.10 API audit and iteration plan
+
+For maintainers of the yumike fork. Baseline: `628a424` (0.19.0), Pi 1.10.0.
+The package already requires Pi >=1.10.0. CI tests the pin and latest, not Pi 0.x.
+
+## Evidence
+
+- [x] Clean install and offline baseline: `npm ci --ignore-scripts`, then `npm run check`.
+  Lint and source typecheck passed; 90 test files, 1,790 tests passed, 4 skipped.
+  Vite warns about the future native config loader; this is not a Pi failure.
+- [x] Standalone SDK probe, not an end-to-end subagent test: a bound extension
+  appended usage for two faux models to a real in-memory session. Before another
+  tool call, two `entry_appended` events arrived, total tokens increased by 86 and
+  cost by 0.375. One context message remained; context stayed at 0.0015625%.
+  This does not establish correct routing across child sessions or reloads.
+
+## Iterations
+
+Keep each change independently reviewable. For code, run affected tests and
+`npm run check`. Update README, RPC docs and Unreleased notes with behavior changes.
+Do not turn static findings below into policy changes without a reproducer.
+
+### 1. Remove obsolete SDK test paths
+
+- [ ] Use public ModelRegistry and ModelRuntime exports in
+  `test/e2e/isolated-provider.e2e.test.ts`. Preserve the real facade identity
+  assertion: the registry's runtime field itself is still private.
+- [ ] Audit `test/helpers/faux-model-backend.ts` and callers separately. Remove
+  ignored modelRegistry options only where the SDK takes modelRuntime. Exercise
+  a child with a parent-registered provider, not just a mock.
+
+### 2. Report native usage, once, to the owning session
+
+- [ ] Start with a real-session regression in `test/e2e/usage-reaches-session-stats.e2e.test.ts`.
+  Replace synthetic tool-result accounting with a bound extension. Verify tokens,
+  cache reads/writes, cost, per-model attribution and unchanged parent context.
+- [ ] At assistant message_end in `src/agent-runner.ts`, pass the original Usage,
+  provider and responseModel ?? model alongside the existing display delta.
+  Forward through all three manager paths: spawn, foreground and background resume.
+  The original object preserves provider totals and the cost breakdown.
+- [ ] At the per-message manager callback in `src/index.ts`, use the owning
+  extension API's appendUsage with kind subagent when reportUsage is on and the
+  delta is nonzero. Record a child's own delta, never its ancestors' rollups.
+  Retire PendingUsagePool and the tool wrappers in the same commit: Pi counts
+  both usage entries and toolResult.usage. Keep the registered Agent object for @mentions.
+- [ ] Preserve reportUsage default false, independent showCost, lifetime UI totals,
+  and existing subagents:usage and completed/failed payloads. Test a failed write
+  without aborting child work or suppressing events. Decide how to surface that error.
+- [ ] Verify nested, failed/aborted, @mention, RPC and scheduled work without a
+  following tool call, two models, compaction, session replacement, shutdown and
+  late callbacks. Do not route via a mutable global current session. The clone's
+  own inference and summary generation are separate spending sources; do not
+  silently add them to the accounting contract.
+
+### 3. Verify caller scope and child lifecycle before reducing guards
+
+These are static review findings, not reproduced incidents. Prioritize regression
+tests over refactoring. Split unrelated fixes.
+
+- [ ] Follow the resolved nested profile from `src/nested-tools.ts` into
+  `src/agent-runner.ts`. Verify two roots with different profiles keep their
+  own allowed tools. Check that unknown isolated tool names cannot become SDK
+  selectors and that ext: collisions resolve to the intended owner.
+- [ ] Retain registry filtering, active-set narrowing and tool_call veto. Indirect
+  tools need not be active declarations. Retain ownership and depth checks.
+  Compare effective defaultActive via getToolDefinition before replacing scans.
+  Do not silently add powershell to the seven documented defaults.
+- [ ] In `src/agent-manager.ts`, test stop followed by immediate resume and
+  waitForAll during foreground resume. Bound the test outside the worker if a
+  stale promise starves timers. Track the current run until it actually settles.
+- [ ] Test failed/pending bind during shutdown in `test/child-session-shutdown.test.ts`.
+  Ensure one owner, one shutdown and one dispose. Keep explicit shutdown: bare
+  dispose does not deliver it. Only then factor common spawn/resume callbacks.
+
+### 4. Simplify session setup and model selection
+
+- [ ] `src/mention-clone.ts`: use SessionManager.inMemory with entries directly
+  and typed session options. Preserve branch isolation, the parent's runtime,
+  Agent-only exposure and real execution context. Verify failed pre-spawn attempts
+  do not swallow a mention or start a duplicate child.
+- [ ] Test registry/auth changes with unchanged settings in `src/enabled-models.ts`.
+  Avoid stale global cache results. Keep exact-name policy and fuzzy model
+  resolution distinct. Moving to ctx.scopedModels changes CLI, glob, trust and
+  thinking-suffix semantics; decide explicitly and cover nested and RPC paths.
+- [ ] Isolate the private runtime access. Check provider registration side effects
+  when a runtime is shared. A new default runtime does not inherit custom providers.
+
+### 5. Settings, prompts and schema dependencies
+
+- [ ] Read subagents.json once before discovery, preserving strictAgentFiles,
+  disableDefaultAgents, settings_loaded and existing precedence. Keep it separate
+  from merged Pi settings. Deduplicate profile projection in `src/agent-types.ts`.
+- [ ] Use Pi parseFrontmatter directly after BOM/CRLF tests. Preserve BOM on writes.
+  Add round-trip cases in `test/agent-file-toggle.test.ts` for disabling an
+  explicitly enabled file and saving a wildcard tool list as a YAML string.
+- [ ] before_agent_start.systemPromptOptions is required. Remove obsolete presence
+  checks after testing real events. Keep effective prompt projection, section
+  order, hidden-tool checks and fallback on mismatched reload history. Base
+  options are not the effective prompt. Keep skill preload symlink restrictions.
+- [ ] Align production and test schema imports with typebox v1. The Pi loader
+  aliases @sinclair/typebox to typebox, while direct tests install 0.34.49.
+  Compare generated schemas and validation behavior for Agent and nested tools
+  before changing peer dependencies. Do not remove consumer-facing aliases as
+  part of an SDK cleanup.
+
+## Boundaries
+
+Keep the cancellable completion outbox, consumption handshake, RPC v2, scheduled
+jobs and nested ownership. Usage accounting does not replace completion delivery.
+Pi's UI select still returns a label, so keep unique labels for colliding rows.
+No live provider calls, publishing or changes to the installed master checkout.
