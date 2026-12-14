@@ -1,6 +1,6 @@
 // Read-only operational settings from <getAgentDir()>/subagents.json.
 
-import { existsSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import { NO_FALLBACK } from "./agent-types.js";
@@ -202,32 +202,6 @@ export interface SubagentsSettings {
   viewerMarkdown?: ViewerMarkdownMode;
 }
 
-/** Setter hooks used by applySettings to wire persisted values into in-memory state. */
-export interface SettingsAppliers {
-  setMaxConcurrent: (n: number) => void;
-  setMaxConcurrentForeground: (n: number) => void;
-  setDefaultMaxTurns: (n: number) => void;
-  setGraceTurns: (n: number) => void;
-  setDefaultJoinMode: (mode: JoinMode) => void;
-  setBackgroundByDefault: (b: boolean) => void;
-  setSchedulingEnabled: (b: boolean) => void;
-  setScopeModels: (enabled: boolean) => void;
-  setStrictAgentFiles: (b: boolean) => void;
-  setDisableDefaultAgents: (b: boolean) => void;
-  setFleetView: (b: boolean) => void;
-  setAgentMentions: (mode: AgentMentionMode) => void;
-  setRememberAgents: (b: boolean) => void;
-  setOutputTranscript: (b: boolean) => void;
-  setMaxSubagentDepth: (n: number) => void;
-  setFallbackSubagent: (v: string | undefined) => void;
-  setReportUsage: (b: boolean) => void;
-  setShowCost: (b: boolean) => void;
-  setViewerMarkdown: (mode: ViewerMarkdownMode) => void;
-}
-
-/** Emit callback — a subset of `pi.events.emit` to keep helpers testable. */
-export type SettingsEmit = (event: string, payload: unknown) => void;
-
 const VALID_JOIN_MODES: ReadonlySet<string> = new Set<JoinMode>(["async", "group", "smart"]);
 const VALID_VIEWER_MARKDOWN_MODES: ReadonlySet<string> = new Set<ViewerMarkdownMode>(["off", "assistant", "all"]);
 const VALID_AGENT_MENTION_MODES: ReadonlySet<string> = new Set<AgentMentionMode>(["model", "direct", "off"]);
@@ -240,68 +214,30 @@ const MAX_TURNS_CEILING = 10_000;
 const GRACE_TURNS_CEILING = 1_000;
 const SUBAGENT_DEPTH_CEILING = 16;
 
+function integerInRange(value: unknown, min: number, max: number): value is number {
+  return typeof value === "number" && Number.isInteger(value) && value >= min && value <= max;
+}
+
 /** Drop fields that don't match the expected shape. Silent — garbage becomes absent. */
 function sanitize(raw: unknown): SubagentsSettings {
   if (!raw || typeof raw !== "object") return {};
   const r = raw as Record<string, unknown>;
   const out: SubagentsSettings = {};
-  if (
-    Number.isInteger(r.maxConcurrent) &&
-    (r.maxConcurrent as number) >= 1 &&
-    (r.maxConcurrent as number) <= MAX_CONCURRENT_CEILING
-  ) {
-    out.maxConcurrent = r.maxConcurrent as number;
+  if (integerInRange(r.maxConcurrent, 1, MAX_CONCURRENT_CEILING)) out.maxConcurrent = r.maxConcurrent;
+  if (integerInRange(r.maxConcurrentForeground, 0, MAX_CONCURRENT_CEILING)) {
+    out.maxConcurrentForeground = r.maxConcurrentForeground;
   }
-  // Floor 0, not 1 like maxConcurrent above: 0 is the documented "unlimited"
-  // value and the default, so dropping it would silently be unrepresentable.
-  if (
-    Number.isInteger(r.maxConcurrentForeground) &&
-    (r.maxConcurrentForeground as number) >= 0 &&
-    (r.maxConcurrentForeground as number) <= MAX_CONCURRENT_CEILING
-  ) {
-    out.maxConcurrentForeground = r.maxConcurrentForeground as number;
-  }
-  if (
-    Number.isInteger(r.defaultMaxTurns) &&
-    (r.defaultMaxTurns as number) >= 0 &&
-    (r.defaultMaxTurns as number) <= MAX_TURNS_CEILING
-  ) {
-    out.defaultMaxTurns = r.defaultMaxTurns as number;
-  }
-  if (
-    Number.isInteger(r.graceTurns) &&
-    (r.graceTurns as number) >= 1 &&
-    (r.graceTurns as number) <= GRACE_TURNS_CEILING
-  ) {
-    out.graceTurns = r.graceTurns as number;
-  }
-  if (
-    Number.isInteger(r.maxSubagentDepth) &&
-    (r.maxSubagentDepth as number) >= 0 &&
-    (r.maxSubagentDepth as number) <= SUBAGENT_DEPTH_CEILING
-  ) {
-    out.maxSubagentDepth = r.maxSubagentDepth as number;
-  }
+  if (integerInRange(r.defaultMaxTurns, 0, MAX_TURNS_CEILING)) out.defaultMaxTurns = r.defaultMaxTurns;
+  if (integerInRange(r.graceTurns, 1, GRACE_TURNS_CEILING)) out.graceTurns = r.graceTurns;
+  if (integerInRange(r.maxSubagentDepth, 0, SUBAGENT_DEPTH_CEILING)) out.maxSubagentDepth = r.maxSubagentDepth;
   if (typeof r.defaultJoinMode === "string" && VALID_JOIN_MODES.has(r.defaultJoinMode)) {
     out.defaultJoinMode = r.defaultJoinMode as JoinMode;
   }
-  if (typeof r.backgroundByDefault === "boolean") {
-    out.backgroundByDefault = r.backgroundByDefault;
-  }
-  if (typeof r.schedulingEnabled === "boolean") {
-    out.schedulingEnabled = r.schedulingEnabled;
-  }
-  if (typeof r.scopeModels === "boolean") {
-    out.scopeModels = r.scopeModels;
-  }
-  if (typeof r.strictAgentFiles === "boolean") {
-    out.strictAgentFiles = r.strictAgentFiles;
-  }
-  if (typeof r.disableDefaultAgents === "boolean") {
-    out.disableDefaultAgents = r.disableDefaultAgents;
-  }
-  if (typeof r.fleetView === "boolean") {
-    out.fleetView = r.fleetView;
+  for (const key of [
+    "backgroundByDefault", "schedulingEnabled", "scopeModels", "strictAgentFiles", "disableDefaultAgents",
+    "fleetView", "rememberAgents", "outputTranscript", "reportUsage", "showCost",
+  ] as const) {
+    if (typeof r[key] === "boolean") out[key] = r[key];
   }
   // Was a boolean before the `model` mode existed. A hand-written or
   // previously-written `true` means "on", which is now the default `model`.
@@ -309,18 +245,6 @@ function sanitize(raw: unknown): SubagentsSettings {
     out.agentMentions = r.agentMentions ? "model" : "off";
   } else if (typeof r.agentMentions === "string" && VALID_AGENT_MENTION_MODES.has(r.agentMentions)) {
     out.agentMentions = r.agentMentions as AgentMentionMode;
-  }
-  if (typeof r.rememberAgents === "boolean") {
-    out.rememberAgents = r.rememberAgents;
-  }
-  if (typeof r.outputTranscript === "boolean") {
-    out.outputTranscript = r.outputTranscript;
-  }
-  if (typeof r.reportUsage === "boolean") {
-    out.reportUsage = r.reportUsage;
-  }
-  if (typeof r.showCost === "boolean") {
-    out.showCost = r.showCost;
   }
   if (typeof r.viewerMarkdown === "string" && VALID_VIEWER_MARKDOWN_MODES.has(r.viewerMarkdown)) {
     out.viewerMarkdown = r.viewerMarkdown as ViewerMarkdownMode;
@@ -338,63 +262,15 @@ function sanitize(raw: unknown): SubagentsSettings {
   return out;
 }
 
-/**
- * Read a settings file. Missing file is silent (returns `{}`). A file that
- * exists but can't be parsed emits a warning to stderr so users aren't
- * silently reverted to defaults — and still returns `{}` so startup proceeds.
- */
-function readSettingsFile(path: string): SubagentsSettings {
-  if (!existsSync(path)) return {};
+/** Only global settings apply. Missing is normal; malformed files must be visible. */
+export function loadSettings(): SubagentsSettings {
+  const path = join(getAgentDir(), "subagents.json");
   try {
     return sanitize(JSON.parse(readFileSync(path, "utf-8")));
   } catch (err) {
+    if (err instanceof Error && "code" in err && err.code === "ENOENT") return {};
     const reason = err instanceof Error ? err.message : String(err);
     console.warn(`[pi-subagents] Ignoring malformed settings at ${path}: ${reason}`);
     return {};
   }
-}
-
-/** Load global settings only. Project-local subagents.json files are ignored. */
-export function loadSettings(): SubagentsSettings {
-  return readSettingsFile(join(getAgentDir(), "subagents.json"));
-}
-
-/** Apply persisted settings to the in-memory state via caller-supplied setters. */
-export function applySettings(s: SubagentsSettings, appliers: SettingsAppliers): void {
-  if (typeof s.maxConcurrent === "number") appliers.setMaxConcurrent(s.maxConcurrent);
-  if (typeof s.maxConcurrentForeground === "number") {
-    appliers.setMaxConcurrentForeground(s.maxConcurrentForeground);
-  }
-  if (typeof s.defaultMaxTurns === "number") appliers.setDefaultMaxTurns(s.defaultMaxTurns);
-  if (typeof s.graceTurns === "number") appliers.setGraceTurns(s.graceTurns);
-  if (typeof s.maxSubagentDepth === "number") appliers.setMaxSubagentDepth(s.maxSubagentDepth);
-  if (typeof s.fallbackSubagent === "string") appliers.setFallbackSubagent(s.fallbackSubagent);
-  if (s.defaultJoinMode) appliers.setDefaultJoinMode(s.defaultJoinMode);
-  if (typeof s.backgroundByDefault === "boolean") appliers.setBackgroundByDefault(s.backgroundByDefault);
-  if (typeof s.schedulingEnabled === "boolean") appliers.setSchedulingEnabled(s.schedulingEnabled);
-  if (typeof s.scopeModels === "boolean") appliers.setScopeModels(s.scopeModels);
-  if (typeof s.strictAgentFiles === "boolean") appliers.setStrictAgentFiles(s.strictAgentFiles);
-  if (typeof s.disableDefaultAgents === "boolean") appliers.setDisableDefaultAgents(s.disableDefaultAgents);
-  if (typeof s.fleetView === "boolean") appliers.setFleetView(s.fleetView);
-  if (s.agentMentions) appliers.setAgentMentions(s.agentMentions);
-  if (typeof s.rememberAgents === "boolean") appliers.setRememberAgents(s.rememberAgents);
-  if (typeof s.outputTranscript === "boolean") appliers.setOutputTranscript(s.outputTranscript);
-  if (typeof s.reportUsage === "boolean") appliers.setReportUsage(s.reportUsage);
-  if (typeof s.showCost === "boolean") appliers.setShowCost(s.showCost);
-  if (s.viewerMarkdown) appliers.setViewerMarkdown(s.viewerMarkdown);
-}
-
-/**
- * Load global settings, apply them to in-memory state, and emit the
- * `subagents:settings_loaded` lifecycle event. Returns the loaded settings so
- * callers can log/inspect. Extension init wires this once.
- */
-export function applyAndEmitLoaded(
-  appliers: SettingsAppliers,
-  emit: SettingsEmit,
-): SubagentsSettings {
-  const settings = loadSettings();
-  applySettings(settings, appliers);
-  emit("subagents:settings_loaded", { settings });
-  return settings;
 }

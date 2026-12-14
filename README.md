@@ -552,7 +552,7 @@ Each check matches exact `provider/modelId` entries against the current registry
 
 ## Persistent Settings
 
-Operational settings are read at extension initialization from `<getAgentDir()>/subagents.json` (default `~/.pi/agent/subagents.json`, honoring `PI_CODING_AGENT_DIR`). Edit this global file manually, then reload the extension or restart pi to apply changes; the extension does not write settings or expose a settings write API. Existing `<cwd>/.pi/subagents.json` files are ignored, not deleted or migrated. Manually copy any wanted preferences into the global file. Project agent files and Pi's own settings remain separate.
+Operational settings are read once per extension activation, before agent discovery, from `<getAgentDir()>/subagents.json` (default `~/.pi/agent/subagents.json`, honoring `PI_CODING_AGENT_DIR`). Edit this global file manually, then reload the extension or restart pi to apply changes; the extension does not write settings or expose a settings write API. Existing `<cwd>/.pi/subagents.json` files are ignored, not deleted or migrated. Manually copy any wanted preferences into the global file. Project agent files and Pi's own settings remain separate.
 
 Missing fields fall back to the hardcoded defaults (max concurrency `10`, max foreground concurrency `0` = unlimited, default max turns unlimited, grace turns `5`, nested depth `2`, join mode `smart`, defaults enabled).
 

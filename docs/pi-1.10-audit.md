@@ -105,9 +105,9 @@ source typecheck does not cover test files. See iteration 1.
 
 ### 5. Settings, prompts and schema dependencies
 
-- [ ] Read subagents.json once before discovery, preserving strictAgentFiles,
-  disableDefaultAgents, settings_loaded and existing precedence. Keep it separate
-  from merged Pi settings. Deduplicate profile projection in `src/agent-types.ts`.
+- [x] One global subagents.json snapshot before discovery. Real activation tests
+  cover strict startup, disabled defaults, settings_loaded and one warning on
+  malformed input. Removed the setter adapter and duplicate profile projection.
 - [ ] Use Pi parseFrontmatter directly after BOM/CRLF tests. Preserve BOM on writes.
   Add round-trip cases in `test/agent-file-toggle.test.ts` for disabling an
   explicitly enabled file and saving a wildcard tool list as a YAML string.

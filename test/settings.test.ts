@@ -2,7 +2,15 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { applyAndEmitLoaded, applySettings, loadSettings, type SettingsAppliers } from "../src/settings.js";
+import { getDefaultMaxTurns, getGraceTurns, getRememberAgents, setDefaultMaxTurns, setGraceTurns, setRememberAgents } from "../src/agent-runner.js";
+import { getAvailableTypes, getFallbackSubagent, registerAgents, setDefaultsDisabled, setFallbackSubagent } from "../src/agent-types.js";
+import * as discovery from "../src/custom-agents.js";
+import subagentsExtension from "../src/index.js";
+import { isScopeModelsEnabled, setScopeModelsEnabled } from "../src/model-scope.js";
+import { getMaxSubagentDepth, setMaxSubagentDepth } from "../src/nested-tools.js";
+import { getOutputTranscriptDefault, setOutputTranscriptDefault } from "../src/output-file.js";
+import { loadSettings } from "../src/settings.js";
+import { makePi } from "./helpers/boot-extension.js";
 
 describe("read-only global settings", () => {
   let globalDir: string;
@@ -323,282 +331,54 @@ describe("read-only global settings", () => {
     });
   });
 
-  describe("applySettings", () => {
-    let appliers: SettingsAppliers;
-
-    beforeEach(() => {
-      appliers = {
-        setMaxConcurrent: vi.fn(),
-        setMaxConcurrentForeground: vi.fn(),
-        setDefaultMaxTurns: vi.fn(),
-        setGraceTurns: vi.fn(),
-        setDefaultJoinMode: vi.fn(),
-        setBackgroundByDefault: vi.fn(),
-        setSchedulingEnabled: vi.fn(),
-        setScopeModels: vi.fn(),
-        setStrictAgentFiles: vi.fn(),
-        setDisableDefaultAgents: vi.fn(),
-        setFleetView: vi.fn(),
-        setAgentMentions: vi.fn(),
-        setRememberAgents: vi.fn(),
-        setViewerMarkdown: vi.fn(),
-        setOutputTranscript: vi.fn(),
-        setMaxSubagentDepth: vi.fn(),
-        setFallbackSubagent: vi.fn(),
-        setReportUsage: vi.fn(),
-        setShowCost: vi.fn(),
-      };
-    });
-
-    // 0 is a real value here, so `if (s.x)` truthiness would silently skip it.
-    it("applies maxConcurrentForeground, including an explicit 0", () => {
-      applySettings({ maxConcurrentForeground: 3 }, appliers);
-      expect(appliers.setMaxConcurrentForeground).toHaveBeenCalledWith(3);
-
-      applySettings({ maxConcurrentForeground: 0 }, appliers);
-      expect(appliers.setMaxConcurrentForeground).toHaveBeenCalledWith(0);
-
-      vi.mocked(appliers.setMaxConcurrentForeground).mockClear();
-      applySettings({}, appliers);
-      expect(appliers.setMaxConcurrentForeground).not.toHaveBeenCalled();
-    });
-
-    it("applies reportUsage and showCost", () => {
-      applySettings({ reportUsage: true, showCost: true }, appliers);
-      expect(appliers.setReportUsage).toHaveBeenCalledWith(true);
-      expect(appliers.setShowCost).toHaveBeenCalledWith(true);
-
-      applySettings({ reportUsage: false, showCost: false }, appliers);
-      expect(appliers.setReportUsage).toHaveBeenCalledWith(false);
-      expect(appliers.setShowCost).toHaveBeenCalledWith(false);
-    });
-
-    it("does not apply removed widget settings", () => {
-      const settings = { widgetMode: "all", showModel: true, showCost: true };
-      applySettings(settings, appliers);
-      expect(appliers.setShowCost).toHaveBeenCalledWith(true);
-      for (const [name, apply] of Object.entries(appliers)) {
-        if (name !== "setShowCost") expect(apply).not.toHaveBeenCalled();
-      }
-    });
-
-    it("is a no-op on an empty settings object", () => {
-      applySettings({}, appliers);
-      expect(appliers.setReportUsage).not.toHaveBeenCalled();
-      expect(appliers.setShowCost).not.toHaveBeenCalled();
-      expect(appliers.setMaxConcurrent).not.toHaveBeenCalled();
-      expect(appliers.setDefaultMaxTurns).not.toHaveBeenCalled();
-      expect(appliers.setGraceTurns).not.toHaveBeenCalled();
-      expect(appliers.setDefaultJoinMode).not.toHaveBeenCalled();
-      expect(appliers.setSchedulingEnabled).not.toHaveBeenCalled();
-      expect(appliers.setScopeModels).not.toHaveBeenCalled();
-      expect(appliers.setDisableDefaultAgents).not.toHaveBeenCalled();
-    });
-
-    it("applies fallbackSubagent through to the registry", () => {
-      // Without this, deleting the applySettings line for this field leaves the
-      // whole suite green while `subagents.json` silently stops working.
-      applySettings({ fallbackSubagent: "none" }, appliers);
-      expect(appliers.setFallbackSubagent).toHaveBeenCalledWith("none");
-    });
-
-    it("applies only the fields that are present", () => {
-      applySettings({ maxConcurrent: 4, graceTurns: 3, maxSubagentDepth: 1 }, appliers);
-      expect(appliers.setMaxConcurrent).toHaveBeenCalledWith(4);
-      expect(appliers.setGraceTurns).toHaveBeenCalledWith(3);
-      expect(appliers.setMaxSubagentDepth).toHaveBeenCalledWith(1);
-      expect(appliers.setDefaultMaxTurns).not.toHaveBeenCalled();
-      expect(appliers.setDefaultJoinMode).not.toHaveBeenCalled();
-      expect(appliers.setSchedulingEnabled).not.toHaveBeenCalled();
-      expect(appliers.setScopeModels).not.toHaveBeenCalled();
-    });
-
-    it("applies all fields when all are present", () => {
-      applySettings(
-        {
-          maxConcurrent: 8,
-          defaultMaxTurns: 50,
-          graceTurns: 7,
-          defaultJoinMode: "group",
-          schedulingEnabled: false,
-          scopeModels: true,
-          disableDefaultAgents: true,
-          fleetView: false,
-        },
-        appliers,
-      );
-      expect(appliers.setMaxConcurrent).toHaveBeenCalledWith(8);
-      expect(appliers.setDefaultMaxTurns).toHaveBeenCalledWith(50);
-      expect(appliers.setGraceTurns).toHaveBeenCalledWith(7);
-      expect(appliers.setDefaultJoinMode).toHaveBeenCalledWith("group");
-      expect(appliers.setSchedulingEnabled).toHaveBeenCalledWith(false);
-      expect(appliers.setScopeModels).toHaveBeenCalledWith(true);
-      expect(appliers.setStrictAgentFiles).not.toHaveBeenCalled();  // absent from this snapshot
-      expect(appliers.setDisableDefaultAgents).toHaveBeenCalledWith(true);
-      expect(appliers.setFleetView).toHaveBeenCalledWith(false);
-    });
-
-    it("applies strictAgentFiles; skips it when absent", () => {
-      applySettings({ strictAgentFiles: true }, appliers);
-      expect(appliers.setStrictAgentFiles).toHaveBeenCalledWith(true);
-      applySettings({}, appliers);
-      expect(appliers.setStrictAgentFiles).toHaveBeenCalledTimes(1);
-    });
-
-    it("applies viewerMarkdown; skips it when absent", () => {
-      applySettings({ viewerMarkdown: "all" }, appliers);
-      expect(appliers.setViewerMarkdown).toHaveBeenCalledWith("all");
-      applySettings({}, appliers);
-      expect(appliers.setViewerMarkdown).toHaveBeenCalledTimes(1); // absence is "use default"
-    });
-
-    it("applies fleetView (true and false); skips it when absent", () => {
-      applySettings({ fleetView: true }, appliers);
-      expect(appliers.setFleetView).toHaveBeenCalledWith(true);
-      applySettings({}, appliers);
-      expect(appliers.setFleetView).toHaveBeenCalledTimes(1); // absence is "use default"
-    });
-
-    it("applies agentMentions; skips it when absent", () => {
-      applySettings({ agentMentions: "direct" }, appliers);
-      expect(appliers.setAgentMentions).toHaveBeenCalledWith("direct");
-      applySettings({}, appliers);
-      expect(appliers.setAgentMentions).toHaveBeenCalledTimes(1); // absence is "use default"
-    });
-
-    it("applies rememberAgents; skips it when absent", () => {
-      applySettings({ rememberAgents: false }, appliers);
-      expect(appliers.setRememberAgents).toHaveBeenCalledWith(false);
-      applySettings({}, appliers);
-      expect(appliers.setRememberAgents).toHaveBeenCalledTimes(1); // absence is "use default"
-    });
-
-    it("applies scopeModels: false", () => {
-      applySettings({ scopeModels: false }, appliers);
-      expect(appliers.setScopeModels).toHaveBeenCalledWith(false);
-    });
-
-    it("applies disableDefaultAgents: false", () => {
-      applySettings({ disableDefaultAgents: false }, appliers);
-      expect(appliers.setDisableDefaultAgents).toHaveBeenCalledWith(false);
-    });
-
-    it("ignores obsolete description mode without applying unrelated fields", () => {
-      const settings = { toolDescriptionMode: "full", graceTurns: 5 };
-      applySettings(settings, appliers);
-      expect(appliers.setGraceTurns).toHaveBeenCalledWith(5);
-      for (const [name, apply] of Object.entries(appliers)) {
-        if (name !== "setGraceTurns") expect(apply).not.toHaveBeenCalled();
-      }
-    });
-
-    it("applies outputTranscript (both true and false)", () => {
-      applySettings({ outputTranscript: false }, appliers);
-      expect(appliers.setOutputTranscript).toHaveBeenCalledWith(false);
-      applySettings({ outputTranscript: true }, appliers);
-      expect(appliers.setOutputTranscript).toHaveBeenCalledWith(true);
-    });
-
-    it("applies defaultMaxTurns: 0 as the explicit unlimited marker", () => {
-      applySettings({ defaultMaxTurns: 0 }, appliers);
-      expect(appliers.setDefaultMaxTurns).toHaveBeenCalledWith(0);
-    });
-
-    it("calls setBackgroundByDefault with either boolean", () => {
-      applySettings({ backgroundByDefault: false }, appliers);
-      expect(appliers.setBackgroundByDefault).toHaveBeenCalledWith(false);
-      applySettings({ backgroundByDefault: true }, appliers);
-      expect(appliers.setBackgroundByDefault).toHaveBeenCalledWith(true);
-    });
-
-    // Absence must leave the in-memory default (background) alone — calling
-    // the applier with `undefined` would read as foreground at the spawn site.
-    it("does not call setBackgroundByDefault when the field is absent", () => {
-      applySettings({ maxConcurrent: 4 }, appliers);
-      expect(appliers.setBackgroundByDefault).not.toHaveBeenCalled();
-    });
-
-    // Wiring tests for the master switch — ensures the schedulingEnabled
-    // field flows from the parsed settings into the applier callback that
-    // sets the in-memory flag in index.ts.
-    it("calls setSchedulingEnabled(true) when schedulingEnabled is true", () => {
-      applySettings({ schedulingEnabled: true }, appliers);
-      expect(appliers.setSchedulingEnabled).toHaveBeenCalledWith(true);
-    });
-
-    it("calls setSchedulingEnabled(false) when schedulingEnabled is false", () => {
-      applySettings({ schedulingEnabled: false }, appliers);
-      expect(appliers.setSchedulingEnabled).toHaveBeenCalledWith(false);
-    });
-
-    // Absence preserves the in-memory default — the applier must NOT be
-    // called, otherwise loading a settings file without the field would
-    // overwrite the runtime default with `undefined`.
-    it("does not call setSchedulingEnabled when the field is absent", () => {
-      applySettings({ maxConcurrent: 4 }, appliers);
-      expect(appliers.setSchedulingEnabled).not.toHaveBeenCalled();
-    });
+  it("uses one sanitized snapshot for discovery, registration and settings_loaded", async () => {
+    const settings = {
+      disableDefaultAgents: true, strictAgentFiles: true, fallbackSubagent: "none",
+      defaultMaxTurns: 0, graceTurns: 7, maxSubagentDepth: 0, scopeModels: true,
+      schedulingEnabled: false, rememberAgents: false, outputTranscript: false,
+    };
+    writeGlobal({ ...settings, showCost: "invalid" });
+    writeProject({ disableDefaultAgents: false, graceTurns: 1 });
+    const load = vi.spyOn(discovery, "loadCustomAgents");
+    const { pi, tools, lifecycle } = makePi();
+    setDefaultMaxTurns(4);
+    try {
+      subagentsExtension(pi);
+      expect(load).toHaveBeenCalledExactlyOnceWith(process.cwd(), true);
+      expect(getAvailableTypes()).toEqual([]);
+      expect(getFallbackSubagent()).toBe("none");
+      expect(getDefaultMaxTurns()).toBeUndefined();
+      expect(getGraceTurns()).toBe(7);
+      expect(getMaxSubagentDepth()).toBe(0);
+      expect(isScopeModelsEnabled()).toBe(true);
+      expect(getRememberAgents()).toBe(false);
+      expect(getOutputTranscriptDefault()).toBe(false);
+      expect(tools.get("Agent").parameters.properties).not.toHaveProperty("schedule");
+      expect(pi.events.emit).toHaveBeenCalledExactlyOnceWith("subagents:settings_loaded", { settings });
+    } finally {
+      await lifecycle.get("session_shutdown")?.();
+      setDefaultsDisabled(false);
+      registerAgents(new Map());
+      setFallbackSubagent(undefined);
+      setDefaultMaxTurns(undefined);
+      setGraceTurns(5);
+      setMaxSubagentDepth(2);
+      setScopeModelsEnabled(false);
+      setRememberAgents(true);
+      setOutputTranscriptDefault(true);
+    }
   });
 
-  describe("applyAndEmitLoaded", () => {
-    let appliers: SettingsAppliers;
-
-    beforeEach(() => {
-      appliers = {
-        setMaxConcurrent: vi.fn(),
-        setMaxConcurrentForeground: vi.fn(),
-        setDefaultMaxTurns: vi.fn(),
-        setGraceTurns: vi.fn(),
-        setDefaultJoinMode: vi.fn(),
-        setBackgroundByDefault: vi.fn(),
-        setSchedulingEnabled: vi.fn(),
-        setScopeModels: vi.fn(),
-        setStrictAgentFiles: vi.fn(),
-        setDisableDefaultAgents: vi.fn(),
-        setFleetView: vi.fn(),
-        setAgentMentions: vi.fn(),
-        setRememberAgents: vi.fn(),
-        setViewerMarkdown: vi.fn(),
-        setOutputTranscript: vi.fn(),
-        setMaxSubagentDepth: vi.fn(),
-        setFallbackSubagent: vi.fn(),
-        setReportUsage: vi.fn(),
-        setShowCost: vi.fn(),
-      };
-    });
-
-    it("loads, sanitizes, applies, and emits global settings", () => {
-      writeGlobal({ maxConcurrent: 16, graceTurns: 7, showCost: "invalid" });
-      writeProject({ maxConcurrent: 2, graceTurns: 1 });
-      const emit = vi.fn();
-
-      const result = applyAndEmitLoaded(appliers, emit);
-
-      expect(appliers.setMaxConcurrent).toHaveBeenCalledWith(16);
-      expect(appliers.setGraceTurns).toHaveBeenCalledWith(7);
-      expect(appliers.setDefaultMaxTurns).not.toHaveBeenCalled();
-      expect(appliers.setDefaultJoinMode).not.toHaveBeenCalled();
-
-      expect(emit).toHaveBeenCalledTimes(1);
-      expect(emit).toHaveBeenCalledWith("subagents:settings_loaded", {
-        settings: { maxConcurrent: 16, graceTurns: 7 },
-      });
-      expect(result).toEqual({ maxConcurrent: 16, graceTurns: 7 });
-    });
-
-    it("still emits the event when the global file is missing (payload carries {})", () => {
-      const emit = vi.fn();
-
-      const result = applyAndEmitLoaded(appliers, emit);
-
-      expect(emit).toHaveBeenCalledWith("subagents:settings_loaded", { settings: {} });
-      expect(result).toEqual({});
-      // No setters fired — defaults preserved
-      expect(appliers.setMaxConcurrent).not.toHaveBeenCalled();
-      expect(appliers.setDefaultMaxTurns).not.toHaveBeenCalled();
-      expect(appliers.setGraceTurns).not.toHaveBeenCalled();
-      expect(appliers.setDefaultJoinMode).not.toHaveBeenCalled();
-    });
+  it.each(["missing", "malformed"])("emits empty settings once for a %s global file", async kind => {
+    if (kind === "malformed") writeFileSync(globalFile(), "{");
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const { pi, lifecycle } = makePi();
+    try {
+      subagentsExtension(pi);
+      expect(pi.events.emit).toHaveBeenCalledExactlyOnceWith("subagents:settings_loaded", { settings: {} });
+      expect(warn).toHaveBeenCalledTimes(kind === "malformed" ? 1 : 0);
+    } finally {
+      await lifecycle.get("session_shutdown")?.();
+    }
   });
-
 });

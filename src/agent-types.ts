@@ -306,8 +306,8 @@ export function getConfig(type: string): {
   skills: true | string[] | false;
   promptMode: "replace" | "append";
 } {
-  const key = resolveKey(type);
-  const config = key ? agents.get(key) : undefined;
+  const requested = getAgentConfig(type);
+  const config = requested && requested.enabled !== false ? requested : agents.get("general-purpose");
   if (config && config.enabled !== false) {
     return {
       displayName: config.displayName ?? config.name,
@@ -318,21 +318,6 @@ export function getConfig(type: string): {
       excludeExtensions: config.excludeExtensions,
       skills: config.skills,
       promptMode: config.promptMode,
-    };
-  }
-
-  // Fallback for unknown/disabled types — general-purpose config
-  const gp = agents.get("general-purpose");
-  if (gp && gp.enabled !== false) {
-    return {
-      displayName: gp.displayName ?? gp.name,
-      color: gp.color,
-      description: gp.description,
-      builtinToolNames: gp.builtinToolNames ?? BUILTIN_TOOL_NAMES,
-      extensions: gp.extensions,
-      excludeExtensions: gp.excludeExtensions,
-      skills: gp.skills,
-      promptMode: gp.promptMode,
     };
   }
 

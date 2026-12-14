@@ -36,9 +36,9 @@ import { createOutputFilePath, ensureOutputFile, getOutputTranscriptDefault, set
 import { applyDelegationPolicy } from "./prompts.js";
 import { SubagentScheduler } from "./schedule.js";
 import { resolveStorePath, ScheduleStore } from "./schedule-store.js";
-import { applyAndEmitLoaded, loadSettings } from "./settings.js";
+import { loadSettings } from "./settings.js";
 import { getForegroundOutcomeNote, getStatusNote, partialOutputSuffix } from "./status-note.js";
-import { type AgentConfig, type AgentInvocation, type AgentMentionMode, type AgentRecord, type JoinMode, type NotificationDetails, type SubagentType, type ViewerMarkdownMode } from "./types.js";
+import { type AgentConfig, type AgentInvocation, type AgentRecord, type JoinMode, type NotificationDetails, type SubagentType, type ViewerMarkdownMode } from "./types.js";
 import {
   type AgentActivity,
   type AgentDetails,
@@ -347,35 +347,37 @@ export default function (pi: ExtensionAPI) {
     }
   );
 
-  // Read directly rather than waiting for applyAndEmitLoaded below: this decides
-  // the initial load, which happens hundreds of lines before settings are applied.
-  let strictAgentFiles = loadSettings().strictAgentFiles === true;
+  // Startup alone is strict. A later bad edit must not abort an unrelated spawn.
+  const settings = loadSettings();
+  const initialAgents = loadCustomAgents(process.cwd(), settings.strictAgentFiles ?? false);
+  if (settings.disableDefaultAgents !== undefined) setDefaultsDisabled(settings.disableDefaultAgents);
+  registerAgents(initialAgents);
+  const reloadCustomAgents = () => registerAgents(loadCustomAgents(process.cwd()));
 
-  /** Reload agents from project/global custom agent dirs and merge with defaults (called on init and each Agent invocation). */
-  const reloadCustomAgents = (strict = false) => {
-    const userAgents = loadCustomAgents(process.cwd(), strict);
-    registerAgents(userAgents);
-  };
+  if (settings.defaultMaxTurns !== undefined) setDefaultMaxTurns(settings.defaultMaxTurns);
+  if (settings.graceTurns !== undefined) setGraceTurns(settings.graceTurns);
+  if (settings.scopeModels !== undefined) setScopeModelsEnabled(settings.scopeModels);
+  if (settings.rememberAgents !== undefined) setRememberAgents(settings.rememberAgents);
+  if (settings.outputTranscript !== undefined) setOutputTranscriptDefault(settings.outputTranscript);
+  if (settings.maxSubagentDepth !== undefined) setMaxSubagentDepth(settings.maxSubagentDepth);
+  if (settings.fallbackSubagent !== undefined) setFallbackSubagent(settings.fallbackSubagent);
 
-  // Initial load — the only strict one. A bad edit mid-session must not kill the
-  // session on the next unrelated spawn, so every later reload keeps warning.
-  reloadCustomAgents(strictAgentFiles);
+  const agentMentionMode = settings.agentMentions ?? "model";
+  const defaultJoinMode = settings.defaultJoinMode ?? "smart";
+  const backgroundByDefault = settings.backgroundByDefault ?? true;
+  const schedulingEnabled = settings.schedulingEnabled ?? true;
 
   // ---- Agent activity tracking ----
   const agentActivity = new Map<string, AgentActivity>();
 
-  // ---- Usage reporting (both off by default; see SubagentsSettings) ----
-  let reportUsage = false;
-  /** Show `~$X` next to token counts in the subagent surfaces. */
-  let showCost = false;
-  function isShowCostEnabled(): boolean { return showCost; }
-  function setShowCost(b: boolean): void { showCost = b; fleet.update(); }
+  let reportUsage = settings.reportUsage ?? false;
+  const showCost = settings.showCost ?? false;
   /**
    * How much of the conversation viewer renders as Markdown. Read through a
    * getter by the viewer rather than captured like `showCost`, because the
    * viewer's `m` key writes back here while the overlay is on screen.
    */
-  let viewerMarkdown: ViewerMarkdownMode = "assistant";
+  let viewerMarkdown: ViewerMarkdownMode = settings.viewerMarkdown ?? "assistant";
   function getViewerMarkdown(): ViewerMarkdownMode { return viewerMarkdown; }
   function setViewerMarkdown(mode: ViewerMarkdownMode): void { viewerMarkdown = mode; }
 
@@ -551,7 +553,7 @@ export default function (pi: ExtensionAPI) {
     }
     // 'held' → do nothing, group will fire later
     // 'delivered' → group callback already fired
-  }, undefined, (record) => {
+  }, settings.maxConcurrent, (record) => {
     if (!isTopLevelAgent(record)) return;
     // Agent-tool spawns refresh these surfaces in their tool handler, but RPC
     // and scheduler spawns enter through the manager directly.
@@ -601,6 +603,7 @@ export default function (pi: ExtensionAPI) {
       usage: reported,
     });
   });
+  if (settings.maxConcurrentForeground !== undefined) manager.setMaxConcurrentForeground(settings.maxConcurrentForeground);
 
   // Expose manager via Symbol.for() global registry for cross-package access.
   // Standard Node.js pattern for cross-package singletons (used by OpenTelemetry, etc.).
@@ -781,7 +784,7 @@ export default function (pi: ExtensionAPI) {
       // also avoids the race where a consumer loaded after us misses the event.
       pi.events.emit("subagents:ready", {});
     }
-    if (isSchedulingEnabled() && !scheduler.isActive()) startScheduler(ctx);
+    if (schedulingEnabled && !scheduler.isActive()) startScheduler(ctx);
     // Stack `@handle` suggestions on pi's built-in autocomplete. Registered at
     // most once per activation: pi appends wrappers to a list it never prunes,
     // so a second call would layer a duplicate provider on the first. TUI only
@@ -793,7 +796,7 @@ export default function (pi: ExtensionAPI) {
           current,
           // The autocomplete description cannot carry ANSI.
           () => mentionRoster(manager, mentionTypes(), type => getConfig(type).displayName),
-          isAgentMentionsEnabled,
+          () => agentMentionMode !== "off",
         ),
       );
     }
@@ -818,7 +821,7 @@ export default function (pi: ExtensionAPI) {
   pi.on("input", async (event, ctx) => {
     // Never hijack text the extension layer itself submitted (pi.sendMessage,
     // scheduled prompts) — only something a person typed can be a mention.
-    if (event.source === "extension" || !isAgentMentionsEnabled()) return { action: "continue" };
+    if (event.source === "extension" || agentMentionMode === "off") return { action: "continue" };
     // Claiming the turn is TUI only, matching the `@` completion that teaches
     // the syntax. Pi defaults `session.prompt()` to source "interactive", so a
     // headless `pi -p "@general-purpose …"` reaches here too — and claiming it would
@@ -833,7 +836,7 @@ export default function (pi: ExtensionAPI) {
     // only branch allowed to act headlessly; everything else falls through to
     // the main model exactly as it did before mentions existed.
     const canDispatchDirectly = ctx.mode === "tui";
-    if (!canDispatchDirectly && getAgentMentionMode() !== "model") return { action: "continue" };
+    if (!canDispatchDirectly && agentMentionMode !== "model") return { action: "continue" };
 
     const mention = parseMention(event.text);
     if (!mention) return { action: "continue" };
@@ -980,7 +983,7 @@ export default function (pi: ExtensionAPI) {
     // conversation instead (mention-clone.ts): same messages, same system
     // prompt, off-screen, holding only the `Agent` tool. Nothing reaches the
     // chat, and what it starts is an ordinary top-level agent.
-    if (getAgentMentionMode() === "model") {
+    if (agentMentionMode === "model") {
       const label = `@${handleBase(type)}`;
       // "Prompting", not "Starting": in this mode nothing starts until the
       // off-screen clone has taken a whole model turn writing the agent's
@@ -1077,53 +1080,9 @@ export default function (pi: ExtensionAPI) {
 
   // Claude Code-style FleetView: navigable list of main + subagents below the editor.
   // Both entry points share the live session mode without writing configuration.
-  const fleet = new FleetList(manager, agentActivity, isShowCostEnabled, getViewerMarkdown,
+  const fleet = new FleetList(manager, agentActivity, () => showCost, getViewerMarkdown,
     setViewerMarkdown, getFullscreenScrollbar);
-
-  // Claude Code-style `@handle message` prompt mentions. Read live by both the
-  // `input` hook and the stacked autocomplete provider, so the toggle applies
-  // immediately — the provider itself can never be unregistered (pi's wrapper
-  // list is append-only), it just delegates everything when this is off.
-  let agentMentionMode: AgentMentionMode = "model";
-  function getAgentMentionMode(): AgentMentionMode { return agentMentionMode; }
-  function setAgentMentionMode(mode: AgentMentionMode): void { agentMentionMode = mode; }
-  // `model` and `direct` differ only in who starts a not-yet-running agent, so
-  // everything that just asks "are mentions live at all" — the suggestion list,
-  // the steer and resume branches — reads this instead of the mode.
-  function isAgentMentionsEnabled(): boolean { return agentMentionMode !== "off"; }
-
-  // Global default for writing the subagent .output transcript lives in
-  // output-file.ts (both spawn paths read it). A custom agent's
-  // `output_transcript` frontmatter overrides it per spawn; when the frontmatter
-  // is silent, this default applies. Read live at spawn time.
-
-  // ---- Join mode configuration ----
-  let defaultJoinMode: JoinMode = 'smart';
-  function setDefaultJoinMode(mode: JoinMode) { defaultJoinMode = mode; }
-
-  // What an unqualified top-level spawn means. Defaults to background,
-  // following Claude Code; `backgroundByDefault: false` restores the previous
-  // foreground default. Nested spawns ignore this — see nested-tools.ts.
-  let backgroundByDefault = true;
-  function getBackgroundByDefault(): boolean { return backgroundByDefault; }
-  function setBackgroundByDefault(b: boolean) { backgroundByDefault = b; }
-
-  // Master switch for the schedule subagent feature. Defaults to enabled.
-  // Read once at extension init (before tool registration) so the Agent tool's
-  // param schema reflects the global setting.
-  let schedulingEnabled = true;
-  function isSchedulingEnabled(): boolean { return schedulingEnabled; }
-  function setSchedulingEnabled(b: boolean) { schedulingEnabled = b; }
-
-  // ---- Disable default agents configuration ----
-  // When enabled, only custom agents are registered.
-  // Defaults to false; opt-in via global subagents.json.
-  // State lives in agent-types.ts (isDefaultsDisabled) because registerAgents
-  // needs it; this wrapper just re-registers after flipping it.
-  function setDisableDefaultAgents(b: boolean): void {
-    setDefaultsDisabled(b);
-    reloadCustomAgents(); // re-register with new setting
-  }
+  if (settings.fleetView !== undefined) fleet.setEnabled(settings.fleetView);
 
   // ---- Batch tracking for smart join mode ----
   // Collects background agent IDs spawned in the current turn for smart grouping.
@@ -1296,33 +1255,7 @@ export default function (pi: ExtensionAPI) {
     return name.replace(/-\d{8}$/, "");
   }
 
-  // Apply persisted settings on startup and emit `subagents:settings_loaded`.
-  // Global only; missing → defaults; corrupt file emits a warning
-  // to stderr and falls back to defaults.
-  applyAndEmitLoaded(
-    {
-      setMaxConcurrent: (n) => manager.setMaxConcurrent(n),
-      setMaxConcurrentForeground: (n) => manager.setMaxConcurrentForeground(n),
-      setDefaultMaxTurns,
-      setGraceTurns,
-      setDefaultJoinMode,
-      setBackgroundByDefault,
-      setSchedulingEnabled,
-      setScopeModels: setScopeModelsEnabled,
-      setStrictAgentFiles: (b) => { strictAgentFiles = b; },
-      setDisableDefaultAgents: setDisableDefaultAgents,
-      setFleetView: (b) => fleet.setEnabled(b),
-      setAgentMentions: setAgentMentionMode,
-      setRememberAgents,
-      setOutputTranscript: setOutputTranscriptDefault,
-      setMaxSubagentDepth: setMaxSubagentDepth,
-      setFallbackSubagent: setFallbackSubagent,
-      setReportUsage: enabled => { reportUsage = enabled; },
-      setShowCost,
-      setViewerMarkdown,
-    },
-    (event, payload) => pi.events.emit(event, payload),
-  );
+  pi.events.emit("subagents:settings_loaded", { settings });
 
   // ---- Agent tool ----
 
@@ -1339,7 +1272,7 @@ export default function (pi: ExtensionAPI) {
     ),
   };
   const scheduleParam: Partial<typeof scheduleParamShape> =
-    isSchedulingEnabled() ? scheduleParamShape : {};
+    schedulingEnabled ? scheduleParamShape : {};
 
   const compactAgentToolDescription = `Delegate a self-contained task. Calls in one message run concurrently. Verify edits and summarize results. Agent-file pins override arguments.
 Types (.pi/agents/ or global):
@@ -1376,7 +1309,7 @@ ${buildCompactTypeListText()}`;
       ),
       run_in_background: Type.Optional(
         Type.Boolean({
-          description: `Default ${getBackgroundByDefault()}. True returns ID and notifies on completion. Never guess results. False blocks for immediate dependencies.`,
+          description: `Default ${backgroundByDefault}. True returns ID and notifies on completion. Never guess results. False blocks for immediate dependencies.`,
         }),
       ),
       resume: Type.Optional(
@@ -1548,7 +1481,7 @@ ${buildCompactTypeListText()}`;
       const customConfig = getAgentConfig(subagentType);
 
       const resolvedConfig = resolveAgentInvocationConfig(customConfig, params, {
-        defaultRunInBackground: getBackgroundByDefault(),
+        defaultRunInBackground: backgroundByDefault,
       });
 
       // Resolve model from agent config first; tool-call params only fill gaps.
@@ -1668,7 +1601,7 @@ ${buildCompactTypeListText()}`;
 
       // ---- Schedule: register a job, don't spawn now ----
       if (params.schedule) {
-        if (!isSchedulingEnabled()) {
+        if (!schedulingEnabled) {
           return textResult(`Scheduling is disabled. Set "schedulingEnabled": true in ${join(getAgentDir(), "subagents.json")} and restart pi.`);
         }
         if (params.resume) {

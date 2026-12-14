@@ -23,6 +23,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 - **Resume waits for exclusive session access.** A retry while the stopped turn is still settling is rejected. `waitForAll()` tracks the current turn even on foreground resume instead of repeatedly awaiting a finished one.
+- **Startup reads global settings once.** A malformed file now produces one warning, and disabling default agents no longer scans custom profiles twice.
 - **Model scope follows current provider availability.** Switching registries or signing in or out no longer reuses matches from an earlier check. Invalid non-string settings entries are ignored.
 - **Mentions fall back to a direct start if the clone's Agent call is refused.** Accepted work is never retried after a later error. Mentioned agents deliver results in the background even when their profile defaults to foreground.
 - **Extension tool permissions follow the active provider.** A same-named tool from another extension or a shadowed built-in can no longer bypass an `ext:` allowlist. Calls are checked again after late registrations.

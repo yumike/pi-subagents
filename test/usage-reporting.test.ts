@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as runner from "../src/agent-runner.js";
 import { registerAgents } from "../src/agent-types.js";
 import subagentsExtension from "../src/index.js";
-import * as settings from "../src/settings.js";
+import type { SubagentsSettings } from "../src/settings.js";
 import { ctx, flush, type Hermetic, hermeticDir, makePi } from "./helpers/boot-extension.js";
 
 vi.mock("../src/agent-runner.js", async () => {
@@ -29,7 +29,7 @@ describe("reporting subagent usage to the parent session", () => {
   let hermetic: Hermetic;
   let shutdown: () => Promise<void>;
 
-  function boot(overrides: Record<string, boolean> = {}) {
+  function boot(overrides: SubagentsSettings = {}) {
     hermetic = hermeticDir({
       settings: { schedulingEnabled: false, outputTranscript: false, ...overrides },
       agentFiles: { reviewer: "---\ndescription: Review code\n---\nReview the changes." },
@@ -38,7 +38,10 @@ describe("reporting subagent usage to the parent session", () => {
     const api: ExtensionAPI = pi;
     subagentsExtension(api);
     const context = ctx();
-    shutdown = () => lifecycle.get("session_shutdown")({ type: "session_shutdown", reason: "quit" }, context);
+    shutdown = async () => {
+      await lifecycle.get("session_shutdown")({ type: "session_shutdown", reason: "quit" }, context);
+      shutdown = async () => {};
+    };
     const events = (name: string) => vi.mocked(api.events.emit).mock.calls
       .filter(([event]) => event === name).map(([, payload]) => payload);
     const spawn = (id: string | undefined) => tools.get("Agent").execute(id, {
@@ -50,7 +53,8 @@ describe("reporting subagent usage to the parent session", () => {
   function runWith(messages: (options: runner.RunOptions) => void) {
     vi.mocked(runner.runAgent).mockImplementation(async (_context, _type, _prompt, options) => {
       await Promise.resolve();
-      const session = { dispose: vi.fn(), messages: [] } as AgentSession;
+      const stub: Pick<AgentSession, "dispose" | "messages"> = { dispose: vi.fn(), messages: [] };
+      const session = stub as AgentSession;
       options.onSessionCreated?.(session);
       messages(options);
       return { responseText: "done", session, aborted: false, steered: false };
@@ -106,21 +110,14 @@ describe("reporting subagent usage to the parent session", () => {
     ]);
   });
 
-  it("checks the reporting setting for each message without backfilling disabled spend", async () => {
-    const loaded = vi.spyOn(settings, "applyAndEmitLoaded");
-    const { append, events, spawn } = boot({ reportUsage: false });
-    const [appliers] = loaded.mock.calls[0];
-    runWith(options => {
-      spend(options);
-      settings.applySettings({ reportUsage: true }, appliers);
-      spend(options);
-      settings.applySettings({ reportUsage: false }, appliers);
-      spend(options);
-    });
+  it("stops reporting late messages once the parent session has shut down", async () => {
+    const { append, events, spawn } = boot({ reportUsage: true });
     await spawn("tc-1");
+    const options = vi.mocked(runner.runAgent).mock.calls[0][3];
+    await shutdown();
+    spend(options);
     expect(append.mock.calls).toStrictEqual([[entry]]);
-    expect(events("subagents:usage")).toHaveLength(3);
-    expect(events("subagents:completed")).toMatchObject([{ usage: { totalTokens: 3180 } }]);
+    expect(events("subagents:usage")).toHaveLength(2);
   });
 
   it("warns once on a failed append without retrying, dropping events or failing the agent", async () => {
