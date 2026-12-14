@@ -36,8 +36,11 @@ Inspect only.
     registerAgents(loadCustomAgents(cwd, true));
     const controller = new AbortController();
     const ctx = { cwd, modelRegistry: {}, isProjectTrusted: () => false } as ExtensionContext;
+    const pi: Pick<ExtensionAPI, "exec"> = {
+      exec: async () => ({ code: 1, stdout: "", stderr: "", killed: false, truncated: false }),
+    };
     const { session } = await runAgent(ctx, "probe", "unused", {
-      pi: { exec: async () => ({ code: 1, stdout: "", stderr: "" }) } as ExtensionAPI,
+      pi: pi as ExtensionAPI,
       signal: controller.signal,
       // Inspect the real SDK registry after binding, without sending a prompt.
       onSessionCreated: () => controller.abort(),

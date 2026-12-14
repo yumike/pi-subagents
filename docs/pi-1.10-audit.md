@@ -74,11 +74,12 @@ source typecheck does not cover test files. See iteration 1.
   worker to read in a real Pi session with a faux provider.
 - [x] Reject unknown plain tool names before SDK selector expansion. Real Pi
   tests cover typos, globs, modifiers, empty grants and a denied shell.
-- [ ] Check that ext: collisions resolve to the intended owner.
-- [ ] Retain registry filtering, active-set narrowing and tool_call veto. Indirect
-  tools need not be active declarations. Retain ownership and depth checks.
-  Compare effective defaultActive via getToolDefinition before replacing scans.
-  Do not silently add powershell to the seven documented defaults.
+- [x] Tested same-name extensions, built-in overrides and late registration
+  against Pi 1.10. Match the live definition to its owner and use its own
+  defaultActive rather than merging permissions or scanning losing definitions.
+- [x] Retained registry filtering, active-set narrowing, tool_call veto, nested
+  ownership, depth checks and the seven built-ins. Indirect tools remain callable
+  only within scope; no implicit powershell grant.
 - [x] Reproduced immediate reuse after stop and stale foreground/queued promises.
   Both resume modes now publish the current turn; waitForAll includes stopping
   turns. Regression tests check promise identity before entering the barrier.

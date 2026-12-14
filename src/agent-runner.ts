@@ -228,44 +228,38 @@ export function installExtensionToolScope(
 ): (event: ToolCallEvent) => ToolCallEventResult | undefined {
   const { loader, toolNames, disallowedSet, extNames, narrowing, readmitToolNames } = ctx;
 
-  // The names allowed right now. Mirrors the `ext:` opt-in flip: when any `ext:`
-  // selector is present, extension tools become an explicit allowlist — a loaded
-  // extension not named by a selector contributes nothing (its handlers still ran),
-  // and `ext:foo/bar` narrows `foo` to just `bar`.
-  const inScope = (): Set<string> => {
-    const keep = new Set(toolNames.filter((t) => !disallowedSet?.has(t)));
-    const optInActive = extNames.size > 0;
-    for (const extension of loader.getExtensions().extensions) {
-      const canons = extensionCanonicalNames(extension.path);
-      if (optInActive && !canons.some((c) => extNames.has(c))) continue;
-      // First alias that carries a narrowing set — a user won't narrow one
-      // extension under two different names, so first-match is correct.
-      const narrowed = canons.map((c) => narrowing.get(c)).find(Boolean);
-      for (const name of extension.tools.keys()) {
-        if (narrowed && !narrowed.has(name)) continue;
-        if (disallowedSet?.has(name)) continue;
-        keep.add(name);
-      }
+  // Resolve aliases once per session, but not tool ownership: extensions can register late.
+  const aliases = new Map<string, string[]>();
+  const inScope = (name: string): boolean => {
+    if (disallowedSet?.has(name)) return false;
+    if (EXCLUDED_TOOL_NAMES.includes(name)) return readmitToolNames.has(name);
+
+    // A name can shadow a built-in or another extension. Only the definition
+    // Pi actually dispatches can grant access, never a losing registration.
+    const definition = session.getToolDefinition(name);
+    if (!definition) return false;
+    const owner = loader.getExtensions().extensions.find(ext => ext.tools.get(name)?.definition === definition);
+    if (!owner) return toolNames.includes(name);
+    if (!extNames.size) return true;
+
+    let names = aliases.get(owner.path);
+    if (!names) {
+      names = extensionCanonicalNames(owner.path);
+      aliases.set(owner.path, names);
     }
-    for (const name of EXCLUDED_TOOL_NAMES) keep.delete(name);
-    // Injected tools are legitimately active for this agent — re-admit them so
-    // the renarrow keeps them in the active set and tool_call doesn't
-    // block them. Already vetted against `disallowed_tools` by the caller.
-    for (const name of readmitToolNames) keep.add(name);
-    return keep;
+    if (!names.some(alias => extNames.has(alias))) return false;
+    const narrowed = names.map(alias => narrowing.get(alias)).find(Boolean);
+    return !narrowed || narrowed.has(name);
   };
 
   const renarrow = () => {
-    const allowed = inScope();
     const current = session.getActiveToolNames();
     const active = new Set(current);
-    const inactiveByDefault = new Set(loader.getExtensions().extensions.flatMap(extension =>
-      [...extension.tools.values()].filter(tool => tool.definition.defaultActive === false).map(tool => tool.definition.name),
-    ));
-    // Scope must not turn discovery-only tools into direct declarations.
-    const next = session.getAllTools().filter(tool => allowed.has(tool.name) && (
-      active.has(tool.name) || toolNames.includes(tool.name) || readmitToolNames.has(tool.name) ||
-      (!inactiveByDefault.has(tool.name) && (tool.exposure === "direct" || tool.exposure === "model-only"))
+    // Keep discoveries active without promoting indirect tools or inactive overrides.
+    const next = session.getAllTools().filter(tool => inScope(tool.name) && (
+      active.has(tool.name) || readmitToolNames.has(tool.name) ||
+      (session.getToolDefinition(tool.name)?.defaultActive !== false &&
+        (tool.exposure === "direct" || tool.exposure === "model-only"))
     )).map(tool => tool.name);
     // setActiveToolsByName unconditionally rebuilds the system prompt, so skip
     // the no-op that steady-state turns would otherwise pay for every turn.
@@ -282,7 +276,7 @@ export function installExtensionToolScope(
   });
 
   return (event) => {
-    if (!inScope().has(event.toolName)) {
+    if (!inScope(event.toolName)) {
       return {
         block: true,
         reason: `Tool "${event.toolName}" is not available to this subagent.`,

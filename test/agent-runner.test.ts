@@ -183,6 +183,8 @@ function createSession(finalText: string) {
     }),
     // pi's tool REGISTRY (`_toolDefinitions`), read live so tests can simulate an
     // extension registering after bind by mutating `loaderExtensionsRef`.
+    getToolDefinition: (name: string) =>
+      loaderExtensionsRef.current.extensions.find(ext => ext.tools.has(name))?.tools.get(name)?.definition ?? { name },
     getAllTools: vi.fn(() => {
       const opts = createAgentSession.mock.calls[0]?.[0];
       return opts ? mockRegistry(opts).map((name) => ({ name, exposure: "direct" })) : [];
