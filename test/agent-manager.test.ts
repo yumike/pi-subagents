@@ -746,11 +746,10 @@ describe("AgentManager — lifetime usage + compaction count are eagerly initial
     expect(manager.getRecord(id)!.compactionCount).toBe(0);
 
     // Now resume — drive callbacks via the mocked resumeAgent
-    const { resumeAgent: resumeMock } = await import("../src/agent-runner.js");
-    vi.mocked(resumeMock).mockImplementation(async (_session, _prompt, opts: any) => {
+    vi.mocked(resumeAgent).mockImplementation(async (_session, _prompt, opts: any) => {
       opts.onAssistantUsage?.({ input: 70, output: 30, cacheWrite: 5, cost: 0.007 });
       opts.onCompaction?.({ reason: "overflow", tokensBefore: 999 });
-      return { text: "second" };
+      return { text: "second", aborted: false, steered: false };
     });
 
     await manager.resume(id, "more");
@@ -1194,14 +1193,14 @@ describe("AgentManager — resolved runs with a failed final turn map to error (
 
   it("an external stop still wins over a late failure resolution", async () => {
     manager = new AgentManager();
-    let resolveRun: ((v: unknown) => void) | undefined;
+    const run = Promise.withResolvers<Awaited<ReturnType<typeof runAgent>>>();
     const session = mockSession();
-    vi.mocked(runAgent).mockImplementation(() => new Promise((r) => { resolveRun = r; }));
+    vi.mocked(runAgent).mockReturnValue(run.promise);
 
     const id = manager.spawn(mockPi, mockCtx, "X", "p", { description: "x", isBackground: true });
     const record = manager.getRecord(id)!;
     record.status = "stopped"; // external abort() path
-    resolveRun!({ responseText: "", session, aborted: false, steered: false, failure: "late error" });
+    run.resolve({ responseText: "", session, aborted: false, steered: false, failure: "late error" });
     await record.promise;
 
     expect(record.status).toBe("stopped");
@@ -1216,11 +1215,9 @@ describe("AgentManager — resolved runs with a failed final turn map to error (
     await record.promise;
     expect(record.status).toBe("completed");
 
-    const { resumeAgent: resumeMock } = await import("../src/agent-runner.js");
-    // resumeAgent bounds its fallback to this invocation, so a failed empty
-    // resume yields text "" — never the prior turn's answer (#144 root-fix).
-    vi.mocked(resumeMock).mockResolvedValue({
-      text: "",
+    // A failed empty resume must not replay the prior turn's answer (#144).
+    vi.mocked(resumeAgent).mockResolvedValue({
+      text: "", aborted: false, steered: false,
       failure: "retries exhausted on resume",
     });
 
@@ -1238,9 +1235,8 @@ describe("AgentManager — resolved runs with a failed final turn map to error (
     const record = manager.getRecord(id)!;
     await record.promise;
 
-    const { resumeAgent: resumeMock } = await import("../src/agent-runner.js");
-    vi.mocked(resumeMock).mockResolvedValue({
-      text: "new partial progress",
+    vi.mocked(resumeAgent).mockResolvedValue({
+      text: "new partial progress", aborted: false, steered: false,
       failure: "provider died mid-turn",
     });
 
@@ -1606,10 +1602,8 @@ describe("AgentManager — background resume", () => {
     onComplete.mockClear(); // drop the spawn's own completion
 
     // Deferred resumeAgent so we can observe the mid-flight state.
-    let finish!: (v: { text: string; failure?: string }) => void;
-    vi.mocked(resumeAgent).mockImplementation(
-      () => new Promise((resolve) => { finish = resolve; }),
-    );
+    const resume = Promise.withResolvers<Awaited<ReturnType<typeof resumeAgent>>>();
+    vi.mocked(resumeAgent).mockReturnValueOnce(resume.promise);
 
     const record = await manager.resume(id, "keep going", undefined, { isBackground: true });
     // Returned immediately: still running, with a tracked promise, no notify yet.
@@ -1617,7 +1611,7 @@ describe("AgentManager — background resume", () => {
     expect(record?.promise).toBeDefined();
     expect(onComplete).not.toHaveBeenCalled();
 
-    finish({ text: "second" });
+    resume.resolve({ text: "second", aborted: false, steered: false });
     await record!.promise;
 
     expect(manager.getRecord(id)!.status).toBe("completed");
@@ -1654,7 +1648,7 @@ describe("AgentManager — background resume", () => {
     vi.mocked(resumeAgent).mockImplementation(async (_session, _prompt, opts: any) => {
       opts.onToolActivity?.({ type: "end", toolName: "grep" });
       opts.onAssistantUsage?.({ input: 5, output: 3, cacheWrite: 0, cost: 0 });
-      return { text: "ok" };
+      return { text: "ok", aborted: false, steered: false };
     });
 
     const record = await manager.resume(id, "go", undefined, {

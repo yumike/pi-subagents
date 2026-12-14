@@ -134,6 +134,9 @@ typecheck excludes tests, so check changed test files separately.
 - [x] Reparse the proposed enable edit. Leave the file untouched when the
   matched line belongs to a string or removal would produce invalid YAML.
 
+- [x] Align nested spawn and resume fixtures with the SDK-facing types.
+  Strict TypeScript checks pass on the four test files touched by review fixes.
+
 ## Boundaries
 
 Keep the cancellable completion outbox, consumption handshake, RPC v2, scheduled
