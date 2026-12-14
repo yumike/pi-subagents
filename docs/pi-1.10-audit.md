@@ -69,13 +69,11 @@ source typecheck does not cover test files. See iteration 1.
 
 ### 3. Verify caller scope and child lifecycle before reducing guards
 
-These are static review findings, not reproduced incidents. Prioritize regression
-tests over refactoring. Split unrelated fixes.
-
-- [ ] Follow the resolved nested profile from `src/nested-tools.ts` into
-  `src/agent-runner.ts`. Verify two roots with different profiles keep their
-  own allowed tools. Check that unknown isolated tool names cannot become SDK
-  selectors and that ext: collisions resolve to the intended owner.
+- [x] Carry the approved nested profile into the runner. Verified separate
+  configuration roots and reproduced a stale write grant after narrowing a
+  worker to read in a real Pi session with a faux provider.
+- [ ] Check that unknown isolated tool names cannot become SDK selectors and
+  that ext: collisions resolve to the intended owner.
 - [ ] Retain registry filtering, active-set narrowing and tool_call veto. Indirect
   tools need not be active declarations. Retain ownership and depth checks.
   Compare effective defaultActive via getToolDefinition before replacing scans.

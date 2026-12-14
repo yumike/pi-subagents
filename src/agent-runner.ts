@@ -32,7 +32,7 @@ import { buildMemoryBlock, buildReadOnlyMemoryBlock } from "./memory.js";
 import { createNestedSubagentTools, getMaxSubagentDepth, type NestedAgentManager } from "./nested-tools.js";
 import { applyDelegationPolicy, buildAgentPrompt, getParentInstructions, type PromptExtras } from "./prompts.js";
 import { preloadSkills } from "./skill-loader.js";
-import type { SubagentType, ThinkingLevel } from "./types.js";
+import type { AgentConfig, SubagentType, ThinkingLevel } from "./types.js";
 import type { LifetimeUsage } from "./usage.js";
 
 /**
@@ -314,8 +314,9 @@ export function setDefaultMaxTurns(n: number | undefined): void { defaultMaxTurn
  * before the run starts, and a second copy of the expression would drift from
  * the one below that enforces it.
  */
-export function resolveEffectiveMaxTurns(type: string, explicit?: number): number | undefined {
-  return normalizeMaxTurns(explicit ?? getAgentConfig(type)?.maxTurns ?? defaultMaxTurns);
+export function resolveEffectiveMaxTurns(profile: string | AgentConfig | undefined, explicit?: number): number | undefined {
+  const config = typeof profile === "string" ? getAgentConfig(profile) : profile;
+  return normalizeMaxTurns(explicit ?? config?.maxTurns ?? defaultMaxTurns);
 }
 
 /**
@@ -408,6 +409,8 @@ export interface RunOptions {
    * frontmatter asks otherwise.
    */
   nested?: boolean;
+  /** Nested admission uses the parent's config root, not the process-wide registry. */
+  nestedProfile?: AgentConfig;
   /** Override working directory. */
   cwd?: string;
   /**
@@ -623,9 +626,8 @@ export async function runAgent(
   options: RunOptions,
 ): Promise<RunResult> {
   const cliArgs = parseArgs(process.argv.slice(2));
-  const config = getConfig(type);
-  const agentConfig = getAgentConfig(type);
-  // Nested tools resolved against a fresh local registry, not this shared snapshot.
+  const config = options.nestedProfile ?? getConfig(type);
+  const agentConfig = options.nestedProfile ?? getAgentConfig(type);
   const isolated = options.nested ? options.isolated : agentConfig?.isolated ?? options.isolated;
 
   const effectiveCwd = options.cwd ?? ctx.cwd;
@@ -653,7 +655,7 @@ export async function runAgent(
     }
   }
 
-  let toolNames = getToolNamesForType(type);
+  let toolNames = getToolNamesForType(type, agentConfig);
 
   // Persistent memory: detect write capability and branch accordingly.
   // Account for disallowedTools — a tool in the base set but on the denylist is not truly available.
@@ -1044,7 +1046,8 @@ export async function runAgent(
   // From here on the manager owns the session, even if the prompt fails.
   options.onSessionCreated?.(session);
 
-  const run = observeRun(session, { ...options, maxTurns: resolveEffectiveMaxTurns(type, options.maxTurns) });
+  const maxTurns = resolveEffectiveMaxTurns(agentConfig, options.maxTurns);
+  const run = observeRun(session, { ...options, maxTurns });
 
   const collector = collectResponseText(session);
   const cleanupAbort = forwardAbortSignal(session, options.signal);
@@ -1085,7 +1088,7 @@ export async function runAgent(
 export async function resumeAgent(
   session: AgentSession,
   prompt: string,
-  options: Pick<RunOptions, "maxTurns" | "onTurnEnd" | "onTextDelta" | "onToolActivity" | "onAssistantUsage" | "onCompaction" | "signal"> & {
+  options: Pick<RunOptions, "nested" | "maxTurns" | "onTurnEnd" | "onTextDelta" | "onToolActivity" | "onAssistantUsage" | "onCompaction" | "signal"> & {
     type: SubagentType;
   },
 ): Promise<{ text: string; failure?: string } & Pick<RunResult, "aborted" | "steered">> {
@@ -1095,7 +1098,9 @@ export async function resumeAgent(
   const startLen = session.messages.length;
   const collector = collectResponseText(session);
   const cleanupAbort = forwardAbortSignal(session, options.signal);
-  const run = observeRun(session, { ...options, maxTurns: resolveEffectiveMaxTurns(options.type, options.maxTurns) });
+  // Nested resume already resolved the current budget against its own root.
+  const maxTurns = resolveEffectiveMaxTurns(options.nested ? undefined : options.type, options.maxTurns);
+  const run = observeRun(session, { ...options, maxTurns });
 
   try {
     if (options.signal?.aborted !== true) await session.prompt(prompt);

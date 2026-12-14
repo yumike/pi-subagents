@@ -158,7 +158,7 @@ describe("child-safe nested Agent tools", () => {
     const otherCwd = mkdtempSync(join(tmpdir(), "nested-tools-config-"));
     const otherAgentDir = join(otherCwd, ".pi", "agents");
     mkdirSync(otherAgentDir, { recursive: true });
-    writeFileSync(join(otherAgentDir, "branch-only.md"), "---\ndescription: branch-only\n---\nbranch-only\n");
+    writeFileSync(join(otherAgentDir, "branch-only.md"), "---\ndescription: branch-only\ntools: grep\n---\nbranch-only\n");
     const before = getAvailableTypes();
 
     try {
@@ -172,6 +172,7 @@ describe("child-safe nested Agent tools", () => {
       // Resolved from the inherited root...
       expect(result.isError).toBe(false);
       // ...without leaking it into the shared registry.
+      expect(spawnAndWait.mock.calls[0][4].nestedProfile.builtinToolNames).toEqual(["grep"]);
       expect(getAvailableTypes()).toEqual(before);
       expect(getAvailableTypes()).not.toContain("branch-only");
     } finally {

@@ -97,6 +97,8 @@ describe("nested delegation e2e (real pi-mono, faux model)", () => {
     writeAgents(cwd);
 
     /** Tool names each session was actually offered, keyed by who it is. */
+    const worker = join(cwd, ".pi", "agents", "worker.md");
+    writeFileSync(worker, "---\ndescription: Worker\ntools: write\nextensions: false\n---\nDo the work.\n");
     const toolsSeen = new Map<string, string[]>();
 
     const respond = (context: TranscriptContext): FauxReply => {
@@ -112,6 +114,8 @@ describe("nested delegation e2e (real pi-mono, faux model)", () => {
       // Middle: opted in, so pi must have admitted the injected Agent tool.
       if (text.includes("Delegate this downward")) {
         toolsSeen.set("orchestrator", names);
+        // Narrow the worker after the parent has loaded its registry.
+        writeFileSync(worker, "---\ndescription: Worker\ntools: read\nextensions: false\n---\nDo the work.\n");
         const alreadySpawned = context.messages.some(
           (m) => m.role === "toolResult" && (m as { toolName?: string }).toolName === "Agent",
         );
@@ -171,7 +175,7 @@ describe("nested delegation e2e (real pi-mono, faux model)", () => {
     expect(toolsSeen.get("orchestrator")).toContain("steer_subagent");
 
     // The leaf never opted in, so it must not have them.
-    expect(toolsSeen.get("worker")).toBeDefined();
+    expect(toolsSeen.get("worker")).toEqual(["read"]);
     expect(toolsSeen.get("worker")).not.toContain("Agent");
 
     // Two hops home: worker → orchestrator → parent.

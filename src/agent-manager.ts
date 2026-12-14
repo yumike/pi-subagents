@@ -24,7 +24,7 @@ import { boundedChildTeardown, shutdownChildSession } from "./child-session.js";
 import { assertNoWorktree } from "./invocation-config.js";
 import { assignHandle, handleBase } from "./mention.js";
 import { describeModel } from "./model-resolver.js";
-import type { AgentInvocation, AgentRecord, AgentTombstone, MentionResolution, SubagentType, ThinkingLevel } from "./types.js";
+import type { AgentConfig, AgentInvocation, AgentRecord, AgentTombstone, MentionResolution, SubagentType, ThinkingLevel } from "./types.js";
 import { addUsage, type LifetimeUsage } from "./usage.js";
 
 export type OnAgentComplete = (record: AgentRecord) => void;
@@ -254,6 +254,7 @@ interface SpawnOptions {
   depth?: number;
   /** Parent agent ID for ownership-scoped nested controls. */
   parentAgentId?: string;
+  nestedProfile?: AgentConfig;
   /** Effective inherited nesting cap for this branch. */
   maxSubagentDepth?: number;
   /** Config-discovery root inherited by nested launches when it differs from the working directory. */
@@ -584,6 +585,7 @@ export class AgentManager {
       thinkingLevel: options.thinkingLevel,
       resumeSessionFile: options.resumeSessionFile,
       nested: options.parentAgentId !== undefined,
+      nestedProfile: options.nestedProfile,
       cwd: customCwd,
       configCwd: options.configCwd ?? (customCwd !== undefined ? ctx.cwd : undefined),
       signal: record.abortController!.signal,
@@ -961,6 +963,7 @@ export class AgentManager {
 
     const promise = resumeAgent(record.session, prompt, {
       type: record.type,
+      nested: record.parentAgentId !== undefined,
       maxTurns: options.maxTurns ?? record.invocation?.maxTurns,
       onTurnEnd: options.onTurnEnd,
       onToolActivity: (activity) => {
