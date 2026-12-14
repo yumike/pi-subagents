@@ -19,7 +19,7 @@ import { statSync } from "node:fs";
 import { isAbsolute } from "node:path";
 import type { Model } from "@earendil-works/pi-ai";
 import type { AgentSession, ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { resumeAgent, runAgent, type ToolActivity } from "./agent-runner.js";
+import { type AssistantUsageSource, resumeAgent, runAgent, type ToolActivity } from "./agent-runner.js";
 import { assertNoWorktree } from "./invocation-config.js";
 import { assignHandle, handleBase } from "./mention.js";
 import { describeModel } from "./model-resolver.js";
@@ -38,7 +38,7 @@ export type OnAgentCompact = (record: AgentRecord, info: CompactionInfo) => void
  * a basis for anything that must not count a message twice — parent-session
  * accounting above all.
  */
-export type OnAgentUsage = (record: AgentRecord, usage: LifetimeUsage) => void;
+export type OnAgentUsage = (record: AgentRecord, delta: LifetimeUsage, source: AssistantUsageSource) => void;
 export type CompactionInfo = { reason: "manual" | "threshold" | "overflow"; tokensBefore: number };
 
 /**
@@ -622,10 +622,10 @@ export class AgentManager {
       },
       onTurnEnd: options.onTurnEnd,
       onTextDelta: options.onTextDelta,
-      onAssistantUsage: (usage) => {
-        addUsage(record.lifetimeUsage, usage);
-        this.onUsage?.(record, usage);
-        options.onAssistantUsage?.(usage);
+      onAssistantUsage: (delta, source) => {
+        addUsage(record.lifetimeUsage, delta);
+        this.onUsage?.(record, delta, source);
+        options.onAssistantUsage?.(delta);
       },
       onCompaction: (info) => {
         record.compactionCount++;
@@ -936,10 +936,10 @@ export class AgentManager {
           if (activity.type === "end") record.toolUses++;
           options?.onToolActivity?.(activity);
         },
-        onAssistantUsage: (usage) => {
-          addUsage(record.lifetimeUsage, usage);
-          this.onUsage?.(record, usage);
-          options?.onAssistantUsage?.(usage);
+        onAssistantUsage: (delta, source) => {
+          addUsage(record.lifetimeUsage, delta);
+          this.onUsage?.(record, delta, source);
+          options?.onAssistantUsage?.(delta);
         },
         onCompaction: (info) => {
           record.compactionCount++;
@@ -1039,10 +1039,10 @@ export class AgentManager {
         if (activity.type === "end") record.toolUses++;
         options.onToolActivity?.(activity);
       },
-      onAssistantUsage: (usage) => {
-        addUsage(record.lifetimeUsage, usage);
-        this.onUsage?.(record, usage);
-        options.onAssistantUsage?.(usage);
+      onAssistantUsage: (delta, source) => {
+        addUsage(record.lifetimeUsage, delta);
+        this.onUsage?.(record, delta, source);
+        options.onAssistantUsage?.(delta);
       },
       onCompaction: (info) => {
         record.compactionCount++;

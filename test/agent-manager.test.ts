@@ -604,10 +604,18 @@ describe("AgentManager — the usage hook fires once per assistant message", () 
     // Mimics `nested-tools.ts`: the caller's own onAssistantUsage walks the
     // ancestor chain. If the hook sat below that walk — or if accounting read
     // the records it writes — one child message would be billed twice.
-    const seen: any[] = [];
-    manager = new AgentManager(undefined, undefined, undefined, undefined, (_r, u) => seen.push(u));
+    const onUsage = vi.fn();
+    manager = new AgentManager(undefined, undefined, undefined, undefined, onUsage);
+    const delta = { input: 10, output: 5, cacheWrite: 0, cost: 0.001 };
+    const source = {
+      provider: "test", model: "base",
+      usage: {
+        ...delta, cacheRead: 0, totalTokens: 15,
+        cost: { input: 0.001, output: 0, cacheRead: 0, cacheWrite: 0, total: 0.001 },
+      },
+    };
     vi.mocked(runAgent).mockImplementation(async (_ctx, _type, _prompt, opts: any) => {
-      opts.onAssistantUsage?.({ input: 10, output: 5, cacheWrite: 0, cost: 0.001 });
+      opts.onAssistantUsage?.(delta, source);
       return { responseText: "done", session: mockSession(), aborted: false, steered: false };
     });
 
@@ -616,17 +624,19 @@ describe("AgentManager — the usage hook fires once per assistant message", () 
       isBackground: true,
     });
     await manager.getRecord(parentId)!.promise;
-    seen.length = 0;
+    onUsage.mockClear();
+    const rollup = vi.fn((u: typeof delta) => addUsage(manager.getRecord(parentId)!.lifetimeUsage, u));
 
     const childId = manager.spawn(mockPi, mockCtx, "general-purpose", "child", {
       description: "child",
       isBackground: true,
       parentAgentId: parentId,
-      onAssistantUsage: (u: any) => { addUsage(manager.getRecord(parentId)!.lifetimeUsage, u); },
+      onAssistantUsage: rollup,
     } as any);
     await manager.getRecord(childId)!.promise;
 
-    expect(seen).toEqual([{ input: 10, output: 5, cacheWrite: 0, cost: 0.001 }]);
+    expect(onUsage).toHaveBeenCalledExactlyOnceWith(manager.getRecord(childId), delta, source);
+    expect(rollup).toHaveBeenCalledExactlyOnceWith(delta);
     // And here is why the hook has to exist: the parent's record now carries the
     // child's message on top of its own identical one, so anything that summed
     // records would bill this session for two messages when one was sent. The

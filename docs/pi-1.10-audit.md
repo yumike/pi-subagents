@@ -35,26 +35,37 @@ Do not turn static findings below into policy changes without a reproducer.
 
 ### 2. Report native usage, once, to the owning session
 
-- [ ] Start with a real-session regression in `test/e2e/usage-reaches-session-stats.e2e.test.ts`.
+- [x] Start with a real-session regression in `test/e2e/usage-reaches-session-stats.e2e.test.ts`.
   Replace synthetic tool-result accounting with a bound extension. Verify tokens,
   cache reads/writes, cost, per-model attribution and unchanged parent context.
-- [ ] At assistant message_end in `src/agent-runner.ts`, pass the original Usage,
+- [x] At assistant message_end in `src/agent-runner.ts`, pass the original Usage,
   provider and responseModel ?? model alongside the existing display delta.
   Forward through all three manager paths: spawn, foreground and background resume.
   The original object preserves provider totals and the cost breakdown.
-- [ ] At the per-message manager callback in `src/index.ts`, use the owning
+- [x] At the per-message manager callback in `src/index.ts`, use the owning
   extension API's appendUsage with kind subagent when reportUsage is on and the
   delta is nonzero. Record a child's own delta, never its ancestors' rollups.
   Retire PendingUsagePool and the tool wrappers in the same commit: Pi counts
   both usage entries and toolResult.usage. Keep the registered Agent object for @mentions.
-- [ ] Preserve reportUsage default false, independent showCost, lifetime UI totals,
+- [x] Preserve reportUsage default false, independent showCost, lifetime UI totals,
   and existing subagents:usage and completed/failed payloads. Test a failed write
-  without aborting child work or suppressing events. Decide how to surface that error.
-- [ ] Verify nested, failed/aborted, @mention, RPC and scheduled work without a
+  without aborting child work or suppressing events. Warn without retrying: a failed append may already have inserted the entry.
+- [x] Verify nested, failed/aborted, @mention, RPC and scheduled work without a
   following tool call, two models, compaction, session replacement, shutdown and
   late callbacks. Do not route via a mutable global current session. The clone's
   own inference and summary generation are separate spending sources; do not
   silently add them to the accounting contract.
+
+Verification: `npm run check` passed (90 files, 1,779 tests passed, 4 skipped).
+Removing appendUsage temporarily failed 14 checks including both enabled real-session
+cases. The offline Pi tests use a scripted child and compare its saved transcript
+to the parent's native usage entries and totals before and after compaction.
+A separate temporary probe used a mocked runner for an aborted RPC spawn, a
+failed direct mention and a scheduled run; each produced one immediate entry.
+Shutdown and replacement are tested at the extension handler boundary, not by
+switching a live TUI. Entries arriving after disposal are not persisted.
+The existing test helper still passes an obsolete modelRegistry option; the
+source typecheck does not cover test files. See iteration 1.
 
 ### 3. Verify caller scope and child lifecycle before reducing guards
 

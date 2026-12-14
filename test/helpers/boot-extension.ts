@@ -11,6 +11,7 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { vi } from "vitest";
 
 export interface BootedPi {
@@ -70,6 +71,7 @@ export function makePi(flags: Record<string, boolean | string> = {}): BootedPi {
       activeTools.push(...names);
     }),
     appendEntry: vi.fn(),
+    appendUsage: vi.fn<ExtensionAPI["appendUsage"]>(),
     sendMessage: vi.fn(),
     exec: vi.fn(async () => ({ stdout: "", stderr: "", code: 0, killed: false })),
   } as any;

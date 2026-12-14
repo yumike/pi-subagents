@@ -60,7 +60,7 @@ import { ConversationViewer, getConversationOverlayOptions } from "./ui/conversa
 import { FleetList, type FleetUICtx } from "./ui/fleet-list.js";
 import { showSchedulesMenu } from "./ui/schedule-menu.js";
 import { selectItem } from "./ui/select-item.js";
-import { getLifetimeCost, getLifetimeTotal, getSessionContextPercent, type LifetimeUsage, PendingUsagePool, toReportedUsage } from "./usage.js";
+import { getLifetimeCost, getLifetimeTotal, getSessionContextPercent, type LifetimeUsage, toReportedUsage } from "./usage.js";
 import { escapeXml } from "./xml.js";
 
 // ---- Shared helpers ----
@@ -365,15 +365,7 @@ export default function (pi: ExtensionAPI) {
   const agentActivity = new Map<string, AgentActivity>();
 
   // ---- Usage reporting (both off by default; see SubagentsSettings) ----
-  /** Attach subagent spend to tool results, so the parent session counts it. */
   let reportUsage = false;
-  function setReportUsage(b: boolean): void {
-    reportUsage = b;
-    // Whatever accumulated while it was on is stale the moment it goes off:
-    // draining it later would bill the parent for a window the user opted out
-    // of, in one lump, on some unrelated later tool call.
-    if (!b) pendingUsage.drain();
-  }
   /** Show `~$X` next to token counts in the subagent surfaces. */
   let showCost = false;
   function isShowCostEnabled(): boolean { return showCost; }
@@ -386,7 +378,6 @@ export default function (pi: ExtensionAPI) {
   let viewerMarkdown: ViewerMarkdownMode = "assistant";
   function getViewerMarkdown(): ViewerMarkdownMode { return viewerMarkdown; }
   function setViewerMarkdown(mode: ViewerMarkdownMode): void { viewerMarkdown = mode; }
-  const pendingUsage = new PendingUsagePool();
 
   let currentCtx: ExtensionContext | undefined;
   const completionOutbox = new CompletionOutbox(
@@ -502,17 +493,7 @@ export default function (pi: ExtensionAPI) {
     const tokens = total > 0
       ? { input: u.input, output: u.output, total }
       : undefined;
-    // The whole run's spend as a pi `Usage` — pi's convention for handing spend
-    // to a consumer, so `usage.cost.total` and `usage.cacheRead` are where a
-    // listener already expects them and anything pi adds to `Usage` arrives
-    // without a change here. Omitted when nothing was spent, so "spent nothing"
-    // and "never ran" stay distinguishable. Ungated by `showCost`: that setting
-    // governs what a human is shown, not what the event carries.
-    //
-    // `tokens` above is the other convention, kept as it shipped: a flat view
-    // model like pi's own `SessionStats`, carrying the DISPLAY total, which
-    // excludes cacheRead (#38). The two answer different questions and neither
-    // derives from the other.
+    // Public events include billed cache reads, unlike the display total above.
     const usage = toReportedUsage(u);
     return {
       id: record.id,
@@ -595,16 +576,18 @@ export default function (pi: ExtensionAPI) {
       tokensBefore: info.tokensBefore,
       compactionCount: record.compactionCount,
     });
-  }, (record, usage) => {
-    // Every assistant message from every agent — nested included, exactly once.
-    // Parked here until a tool result can carry it back to the parent session;
-    // see `PendingUsagePool`. Skipped entirely when the feature is off, so no
-    // pool grows in a session that will never drain it.
-    if (reportUsage) pendingUsage.add(usage);
-    // Unlike lifecycle events, this hook includes owned children without ancestor
-    // rollups. reportUsage gates the parent's totals, not an external ledger.
+  }, (record, usage, source) => {
+    // Each child reports its own message once; lifetime totals also include descendants.
     const reported = toReportedUsage(usage);
     if (!reported) return;
+    if (reportUsage) {
+      try {
+        pi.appendUsage({ kind: "subagent", ...source, note: record.type });
+      } catch (error) {
+        // A write can fail after insertion. Retrying risks counting the same message twice.
+        console.warn("[pi-subagents] Failed to record subagent usage:", error);
+      }
+    }
     const invocation = record.invocation;
     pi.events.emit("subagents:usage", {
       id: record.id,
@@ -1003,7 +986,7 @@ export default function (pi: ExtensionAPI) {
       // Not awaited: the clone runs a full model turn, and prompt() is blocked
       // until this hook returns. The user gets their prompt back immediately
       // and the agent appears in FleetView when it starts.
-      void runMentionClone({ ctx, type, message: mention.message, agentTool: registeredAgentTool })
+      void runMentionClone({ ctx, type, message: mention.message, agentTool })
         .then((result) => {
           if (result.spawned) return;
           // A clone that could not run must not swallow the mention: start the
@@ -1075,6 +1058,8 @@ export default function (pi: ExtensionAPI) {
     // pi awaits this handler, and the process exits right after — unawaited, those
     // handlers would never run. Internally bounded, so a hung one can't strand quit.
     await manager.dispose();
+    // Count final messages during disposal, but never write into a replacement session.
+    reportUsage = false;
     // Other shutdown handlers may have flushed before the final child usage.
     // Bus listeners are not awaited, so consumers must flush synchronously on quit.
     pi.events.emit("subagents:disposed", {});
@@ -1326,7 +1311,7 @@ export default function (pi: ExtensionAPI) {
       setOutputTranscript: setOutputTranscriptDefault,
       setMaxSubagentDepth: setMaxSubagentDepth,
       setFallbackSubagent: setFallbackSubagent,
-      setReportUsage,
+      setReportUsage: enabled => { reportUsage = enabled; },
       setShowCost,
       setViewerMarkdown,
     },
@@ -2038,43 +2023,11 @@ ${buildCompactTypeListText()}`;
       );
     },
   });
-  /**
-   * Wrap a tool so its results carry back whatever subagent spend the parent
-   * session has not been told about yet (see `PendingUsagePool`).
-   *
-   * Pi copies `AgentToolResult.usage` onto the persisted tool-result message and
-   * folds it into `getSessionStats()`, which is what the footer, the statusline
-   * and `/cost` read — so this is the whole of "report usage to the parent".
-   *
-   * Nothing is attached to a call with no tool-call id. That is the `@handle`
-   * mention path (`mention-clone.ts`), which invokes this tool from a fork of the
-   * conversation that is discarded moments later: the result never becomes a
-   * message in the real session, so usage hung on it would be spend the user paid
-   * for and nobody counted. Skipping leaves it pending for the next real result.
-   */
-  function withUsageReporting<T extends { execute: (...args: any[]) => any }>(tool: T): T {
-    return {
-      ...tool,
-      execute: async (toolCallId: string | undefined, ...rest: any[]) => {
-        const result = await tool.execute(toolCallId, ...rest);
-        if (!reportUsage || !toolCallId) return result;
-        const usage = pendingUsage.drain();
-        return usage ? { ...result, usage } : result;
-      },
-    };
-  }
-  function registerToolReportingUsage(tool: any): void {
-    pi.registerTool(withUsageReporting(tool));
-  }
-
-  // The mention path is handed THIS object, not the bare `agentTool` — see the
-  // mention-clone header on why the clone must call the registered tool.
-  const registeredAgentTool = withUsageReporting(agentTool);
-  pi.registerTool(registeredAgentTool);
+  pi.registerTool(agentTool);
 
   // ---- get_subagent_result tool ----
 
-  registerToolReportingUsage(defineTool({
+  pi.registerTool({
     name: SUBAGENT_TOOL_NAMES.GET_RESULT,
     label: "Get Agent Result",
     description: "Get status or full result beyond notification preview by ID or handle (name/type).",
@@ -2148,11 +2101,11 @@ ${buildCompactTypeListText()}`;
 
       return textResult(output);
     },
-  }));
+  });
 
   // ---- steer_subagent tool ----
 
-  registerToolReportingUsage(defineTool({
+  pi.registerTool({
     name: SUBAGENT_TOOL_NAMES.STEER,
     label: "Steer Agent",
     description: "Redirect running agent by ID or handle (name/type) with user input after current tool call.",
@@ -2199,7 +2152,7 @@ ${buildCompactTypeListText()}`;
         return textResult(`Failed to steer agent: ${err instanceof Error ? err.message : String(err)}`);
       }
     },
-  }));
+  });
 
   // ---- /agents interactive menu ----
 

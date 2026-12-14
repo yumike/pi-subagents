@@ -6,7 +6,7 @@ import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import type { Model } from "@earendil-works/pi-ai";
-import type { ExtensionContext, LoadExtensionsResult, ToolCallEvent, ToolCallEventResult } from "@earendil-works/pi-coding-agent";
+import type { ExtensionContext, LoadExtensionsResult, ToolCallEvent, ToolCallEventResult, UsageRecord } from "@earendil-works/pi-coding-agent";
 import {
   type AgentSession,
   type AgentSessionEvent,
@@ -376,6 +376,8 @@ export interface ToolActivity {
   toolName: string;
 }
 
+export type AssistantUsageSource = Pick<UsageRecord, "provider" | "model" | "usage">;
+
 export interface RunOptions {
   /** ExtensionAPI instance — used for pi.exec() instead of execSync. */
   pi: ExtensionAPI;
@@ -436,7 +438,7 @@ export interface RunOptions {
    * We never price anything ourselves; every dollar figure this extension shows
    * or reports traces back to this field.
    */
-  onAssistantUsage?: (usage: LifetimeUsage) => void;
+  onAssistantUsage?: (delta: LifetimeUsage, source: AssistantUsageSource) => void;
   /**
    * Called when the session successfully compacts. `tokensBefore` is upstream's
    * pre-compaction context size estimate. Aborted compactions don't fire.
@@ -577,14 +579,14 @@ function observeRun(session: AgentSession, options: RunObserverOptions) {
       options.onToolActivity?.({ type: "end", toolName: event.toolName });
     }
     if (event.type === "message_end" && event.message.role === "assistant") {
-      const u = (event.message as any).usage;
-      if (u) options.onAssistantUsage?.({
-        input: u.input ?? 0,
-        output: u.output ?? 0,
-        cacheWrite: u.cacheWrite ?? 0,
-        cacheRead: u.cacheRead ?? 0,
-        cost: u.cost?.total ?? 0,
-      });
+      const { usage, provider, responseModel, model } = event.message;
+      if (usage) options.onAssistantUsage?.({
+        input: usage.input ?? 0,
+        output: usage.output ?? 0,
+        cacheWrite: usage.cacheWrite ?? 0,
+        cacheRead: usage.cacheRead ?? 0,
+        cost: usage.cost?.total ?? 0,
+      }, { provider, model: responseModel ?? model, usage });
     }
     if (event.type === "compaction_end" && !event.aborted && event.result) {
       options.onCompaction?.({ reason: event.reason, tokensBefore: event.result.tokensBefore });

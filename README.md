@@ -568,9 +568,9 @@ Missing fields fall back to the hardcoded defaults (max concurrency `10`, max fo
 
 **Output transcript** (`outputTranscript`, default `true`): the global default for writing each subagent's `.output` transcript. Set `false` in `subagents.json` to make transcripts opt-in globally — useful when run transcripts shouldn't sit on disk for backup or DLP tooling to pick up. A custom agent's `output_transcript` frontmatter overrides this per agent. Governs only the transcript, not `persist_session` or memory files.
 
-**Report usage to session** (`reportUsage`, default `false`): whether subagent spend is added to *this* session's own totals. Subagents run in their own pi sessions, so by default pi's footer, statusline and `/cost` count only what the main model spent — a session that delegated most of its work reads as nearly free. Turn it on and each `Agent` / `get_subagent_result` / `steer_subagent` result carries the spend accumulated since the last one, which pi folds into `getSessionStats()`; `/cost` attributes it to the **Tools/summaries** bucket.
+**Report usage to session** (`reportUsage`, default `false`): include subagent spend in the parent session's totals. When enabled, the extension calls `pi.appendUsage` immediately for each child assistant message with nonzero usage, including background, nested and resumed work. No subsequent tool call is needed. Each entry records the message's `provider` and `responseModel ?? model`, with `kind: "subagent"` and the agent type as `note`.
 
-Three things worth knowing about the numbers. Every token component is reported, `cacheRead` included — the cached prefix genuinely is re-read and re-billed on every call, and pi counts it the same way for the session's own messages, so withholding it would make a subagent's rows count differently from every other row in one total. (The extension's *own* token displays still leave it out, which is a different question: there it inflates a reading of how much work was done.) Cost is pi's own per-message figure, priced from the model's listed rates; a model pi has no rates for contributes zero rather than an estimate. Reported child usage does not inflate the parent's context-window percentage; actual returned tool-result text does consume parent context. Agents that finish in the background have no tool result of their own to ride on, so their spend is carried by the next one you make — the footer catches up on the following call, not the moment they finish.
+Session totals include `cacheRead` and pi's reported cost. The extension's token displays still exclude `cacheRead`. Reporting does not change parent context usage or add separate charges for mention clones or summaries. Tool results no longer carry `usage`; extensions tracking spend should listen to [`subagents:usage`](#events).
 
 **Show cost** (`showCost`, default `false`): whether the subagent surfaces print an estimated cost beside their token counts — [FleetView](#fleetview), the conversation viewer, foreground results, `get_subagent_result`, and completion notifications:
 
@@ -644,7 +644,7 @@ Model/thinking metadata comes from the record's invocation snapshot, not each me
 
 `tokens.total` = `input + output + cacheWrite`. `cacheRead` is excluded — each turn's `cacheRead` is the cumulative cached prefix re-read on that one API call, so summing per-message would over-count it as a measure of work done. Use `contextUsage.percent` for current context size.
 
-`usage` answers the other question — what was billed — and so does include `cacheRead`, because the prefix really is re-read and re-charged on every call. It is a pi `Usage`, the same shape pi puts on `ToolResultEvent` and `AssistantMessage`, so `usage.cost.total` is where a listener already expects the money and anything pi adds to `Usage` arrives without a change here. Neither field derives from the other; `tokens` is a view model, `usage` is the data.
+`usage` includes `cacheRead` because the cached prefix is re-read on each call. It uses pi's `Usage` shape, with cost in `usage.cost.total`.
 
 ## Cross-Extension RPC
 

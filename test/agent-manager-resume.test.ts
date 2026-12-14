@@ -111,7 +111,14 @@ describe.each([false, true])("resume (background=%s)", (isBackground) => {
     run.runnerOptions.onToolActivity?.({ type: "end", toolName: "read" });
     const usage = { input: 2, output: 3, cacheWrite: 4, cost: 0 };
     const compaction = { reason: "threshold", tokensBefore: 90 } as const;
-    run.runnerOptions.onAssistantUsage?.(usage);
+    const source = {
+      provider: "test", model: "base",
+      usage: {
+        ...usage, cacheRead: 0, totalTokens: 9,
+        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+      },
+    };
+    run.runnerOptions.onAssistantUsage?.(usage, source);
     run.runnerOptions.onCompaction?.(compaction);
     expect(onTurnEnd).toHaveBeenCalledExactlyOnceWith(3);
     expect(onToolActivity).toHaveBeenCalledTimes(2);
@@ -119,7 +126,7 @@ describe.each([false, true])("resume (background=%s)", (isBackground) => {
     expect(record.toolUses).toBe(1);
     expect(record.lifetimeUsage).toMatchObject(usage);
     expect(onAssistantUsage).toHaveBeenCalledExactlyOnceWith(usage);
-    expect(onUsage).toHaveBeenCalledExactlyOnceWith(record, usage);
+    expect(onUsage).toHaveBeenCalledExactlyOnceWith(record, usage, source);
     expect(record.compactionCount).toBe(1);
     expect(onCompaction).toHaveBeenCalledExactlyOnceWith(compaction);
     expect(onCompact).toHaveBeenCalledExactlyOnceWith(record, compaction);

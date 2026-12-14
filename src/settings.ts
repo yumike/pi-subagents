@@ -169,27 +169,10 @@ export interface SubagentsSettings {
    */
   fallbackSubagent?: string;
   /**
-   * Whether this extension's tool results carry a `usage` field, so subagent
-   * spend reaches the parent session's own accounting. Defaults to `false`.
-   *
-   * Subagents run in their own pi sessions, so by default the parent's footer,
-   * statusline and `/cost` show only what the main model spent — a session that
-   * delegated most of its work reads as nearly free. Pi folds
-   * `toolResult.usage` into `getSessionStats()`, so attaching it makes those
-   * surfaces count subagents too, under `/cost`'s "Tools/summaries" bucket.
-   *
-   * Off by default because it changes numbers the user may already be tracking
-   * (a statusline reading session cost will step up), not because the numbers
-   * are wrong.
-   *
-   * Three properties of what gets reported:
-   *   - Tokens exclude `cacheRead`, for the reason in `usage.ts` — the parent's
-   *     token total therefore rises by billed tokens only.
-   *   - Cost is pi's own per-message `usage.cost.total`; we price nothing, and
-   *     a model pi has no rates for contributes 0.
-   *   - The context-window percentage is untouched. Pi derives it from assistant
-   *     messages alone (`getContextUsage`), so a delegating session's context
-   *     does not appear to fill up faster.
+   * Include child usage in parent session totals (default `false`). Append each
+   * nonzero assistant message via `pi.appendUsage` immediately: background work
+   * may never produce a parent tool result. Unlike display totals, session
+   * totals include `cacheRead`. This does not gate `subagents:usage`.
    */
   reportUsage?: boolean;
   /**
