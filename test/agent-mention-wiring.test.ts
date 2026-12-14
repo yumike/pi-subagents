@@ -605,6 +605,23 @@ describe("letting a clone of the conversation start the agent", () => {
     );
   });
 
+  it("acknowledges only accepted work and keeps a foreground profile's answer deliverable", async () => {
+    const { tools } = boot();
+    writeFileSync(join(hermetic!.dir, ".pi", "agents", "Explore.md"),
+      "---\ndescription: Search\nrun_in_background: false\n---\nSearch.");
+    finishedRun(fakeSession());
+    const onMentionAccepted = vi.fn();
+    const context = { ...ctx(), onMentionAccepted };
+    const agent = tools.get("Agent");
+    const params = { subagent_type: "Explore", prompt: "search", description: "Search", run_in_background: true };
+    await agent.execute(undefined, { ...params, resume: "missing" }, undefined, undefined, context);
+    expect(onMentionAccepted).not.toHaveBeenCalled();
+    const result = await agent.execute(undefined, params, undefined, undefined, context);
+    expect(result.details.status).toBe("background");
+    expect(onMentionAccepted).toHaveBeenCalledOnce();
+    expect(runAgent).toHaveBeenCalledOnce();
+  });
+
   it("does not block the prompt on the clone's turn", async () => {
     // prompt() is suspended until this hook returns, so awaiting a full model
     // turn here would freeze the editor for its duration.

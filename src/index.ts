@@ -28,7 +28,7 @@ import { loadCustomAgents } from "./custom-agents.js";
 import { GroupJoinManager } from "./group-join.js";
 import { assertNoWorktree, resolveAgentInvocationConfig, resolveJoinMode } from "./invocation-config.js";
 import { describeMention, handleBase, isReservedHandle, parseMention, resolveHandleToType, stripAgentPrefix } from "./mention.js";
-import { runMentionClone } from "./mention-clone.js";
+import { type MentionToolContext, runMentionClone } from "./mention-clone.js";
 import { describeModel, type ModelRegistry, resolveModel } from "./model-resolver.js";
 import { checkModelScope, setScopeModelsEnabled } from "./model-scope.js";
 import { setMaxSubagentDepth } from "./nested-tools.js";
@@ -1192,7 +1192,7 @@ export default function (pi: ExtensionAPI) {
     ctx: ExtensionContext,
     existing: AgentRecord,
     prompt: string,
-    opts: { outputTranscript: boolean; maxTurns?: number; toolCallId?: string },
+    opts: { outputTranscript: boolean; maxTurns?: number; toolCallId?: string; onAccepted?: () => void },
   ): Promise<AgentRecord | undefined> {
     const id = existing.id;
     const joinMode = resolveJoinMode(defaultJoinMode, true);
@@ -1243,6 +1243,7 @@ export default function (pi: ExtensionAPI) {
       },
     });
     if (!record) return undefined;
+    opts.onAccepted?.();
 
     if (joinMode != null && joinMode !== 'async') {
       currentBatchAgents.push({ id, joinMode, snapshot: snapshotCompletion(record) });
@@ -1506,7 +1507,7 @@ ${buildCompactTypeListText()}`;
 
     // ---- Execute ----
 
-    execute: async (toolCallId, params, signal, onUpdate, ctx) => {
+    execute: async (toolCallId, params, signal, onUpdate, ctx: MentionToolContext) => {
       assertNoWorktree(params);
       currentCtx = ctx;
       if (ctx.hasUI) fleet.setUICtx(ctx.ui as unknown as FleetUICtx);
@@ -1578,7 +1579,8 @@ ${buildCompactTypeListText()}`;
 
       const thinking = resolvedConfig.thinking;
       const inheritContext = resolvedConfig.inheritContext;
-      const runInBackground = resolvedConfig.runInBackground;
+      // A clone is discarded, so even a foreground profile needs background delivery.
+      const runInBackground = !!ctx.onMentionAccepted || resolvedConfig.runInBackground;
       const isolated = resolvedConfig.isolated;
       // Whether this spawn writes its .output transcript. Per-agent
       // frontmatter (`output_transcript`) wins; otherwise the global
@@ -1695,6 +1697,7 @@ ${buildCompactTypeListText()}`;
             max_turns: effectiveMaxTurns,
             isolated: isolated,
           });
+          ctx.onMentionAccepted?.();
           const next = scheduler.getNextRun(job.id);
           return textResult(
             `${fallbackNote}Scheduled "${job.name}" (id: ${job.id}, type: ${job.scheduleType}). ` +
@@ -1735,6 +1738,7 @@ ${buildCompactTypeListText()}`;
             outputTranscript,
             maxTurns: resumeMaxTurns,
             toolCallId,
+            onAccepted: ctx.onMentionAccepted,
           });
           if (!record) {
             return textResult(`Failed to resume agent "${params.resume}".`);
@@ -1834,6 +1838,7 @@ ${buildCompactTypeListText()}`;
           rootSessionId: ctx.sessionManager.getSessionId(),
           ...bgCallbacks,
         });
+        ctx.onMentionAccepted?.();
 
         // Set output file + join mode synchronously after spawn, before the
         // event loop yields — onSessionCreated is async so this is safe.

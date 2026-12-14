@@ -90,16 +90,18 @@ source typecheck does not cover test files. See iteration 1.
 
 ### 4. Simplify session setup and model selection
 
-- [ ] `src/mention-clone.ts`: use SessionManager.inMemory with entries directly
-  and typed session options. Preserve branch isolation, the parent's runtime,
-  Agent-only exposure and real execution context. Verify failed pre-spawn attempts
-  do not swallow a mention or start a duplicate child.
+- [x] Seed mention clones with SessionManager.inMemory and typed Pi 1.10
+  options. Verified branch isolation, live instructions, Agent-only exposure
+  and main-session attribution. Acknowledge actual admission before UI work;
+  failed attempts permit direct fallback without duplicating accepted work.
 - [ ] Test registry/auth changes with unchanged settings in `src/enabled-models.ts`.
   Avoid stale global cache results. Keep exact-name policy and fuzzy model
   resolution distinct. Moving to ctx.scopedModels changes CLI, glob, trust and
   thinking-suffix semantics; decide explicitly and cover nested and RPC paths.
-- [ ] Isolate the private runtime access. Check provider registration side effects
-  when a runtime is shared. A new default runtime does not inherit custom providers.
+- [x] Isolated private registry runtime access in src/child-session.ts.
+  An offline Pi probe confirmed a child extension's provider override survives
+  disposal in the shared runtime. Documented the trust boundary; do not restore
+  a stale snapshot over concurrent registrations.
 
 ### 5. Settings, prompts and schema dependencies
 

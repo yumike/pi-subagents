@@ -17,14 +17,13 @@ import {
   DefaultResourceLoader,
   type ExtensionAPI,
   getAgentDir,
-  type ModelRuntime,
   parseArgs,
   SessionManager,
   SettingsManager,
 } from "@earendil-works/pi-coding-agent";
 import { BUILTIN_TOOL_NAMES, getAgentConfig, getConfig, getMemoryToolNames, getReadOnlyMemoryToolNames, getToolNamesForType } from "./agent-types.js";
 import { runInChildSessionContext } from "./child-context.js";
-import { shutdownChildSession } from "./child-session.js";
+import { parentRuntimeOptions, shutdownChildSession } from "./child-session.js";
 import { buildParentContext, extractText } from "./context.js";
 import { DEFAULT_AGENTS } from "./default-agents.js";
 import { detectEnv } from "./env.js";
@@ -967,14 +966,12 @@ export async function runAgent(
         })
       : SessionManager.inMemory(effectiveCwd);
 
-  // The context exposes only the registry facade; retain its providers and credentials.
-  const parentModelRuntime = (ctx.modelRegistry as unknown as { runtime?: ModelRuntime }).runtime;
   const sessionOpts: Parameters<typeof createAgentSession>[0] = {
     cwd: effectiveCwd,
     agentDir,
     sessionManager,
     settingsManager,
-    ...(parentModelRuntime !== undefined && { modelRuntime: parentModelRuntime }),
+    ...parentRuntimeOptions(ctx),
     model,
     tools: sessionTools,
     customTools: nestedTools,

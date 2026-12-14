@@ -1,4 +1,11 @@
-import type { AgentSession } from "@earendil-works/pi-coding-agent";
+import type { AgentSession, ExtensionContext, ModelRuntime } from "@earendil-works/pi-coding-agent";
+
+// Pi 1.10 exposes only the registry facade on context. A new runtime would
+// lose providers registered by extensions in the parent session.
+export function parentRuntimeOptions(ctx: ExtensionContext): { modelRuntime?: ModelRuntime } {
+  const { runtime } = ctx.modelRegistry as unknown as { runtime?: ModelRuntime };
+  return runtime === undefined ? {} : { modelRuntime: runtime };
+}
 
 /** A hung startup or shutdown handler must not strand the terminal on quit. */
 export async function boundedChildTeardown(work: Promise<unknown>): Promise<void> {

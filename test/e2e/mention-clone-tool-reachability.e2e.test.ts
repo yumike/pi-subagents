@@ -6,7 +6,7 @@ import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai/provid
 import { type ExtensionContext, type ExtensionToolContext, SessionManager, type ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { Type } from "@sinclair/typebox";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { runMentionClone } from "../../src/mention-clone.js";
+import { type MentionToolContext, runMentionClone } from "../../src/mention-clone.js";
 import { fauxModelBackend } from "../helpers/faux-model-backend.js";
 import { registerFauxProvider } from "../helpers/pi-ai.js";
 
@@ -56,8 +56,9 @@ describe("mention cloning against real Pi", () => {
       label: "Agent",
       description: "Start an agent",
       parameters: Type.Object({ subagent_type: Type.String(), prompt: Type.String() }),
-      execute: async (_id, _params, _signal, _onUpdate, toolContext) => {
+      execute: async (_id, _params, _signal, _onUpdate, toolContext: MentionToolContext) => {
         spawnedContext = toolContext;
+        toolContext.onMentionAccepted?.();
         return { content: [{ type: "text", text: "Agent ID: child" }], details: undefined };
       },
     };

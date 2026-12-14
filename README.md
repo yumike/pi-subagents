@@ -186,7 +186,7 @@ It is a literal clone — the session's own entries and the same system prompt, 
 | `direct` | the agent starts here, immediately, with your message verbatim as its prompt. No model call at all, so no latency before it begins |
 | `off` | `@` means only "attach a file" again |
 
-Either way the started agent honours its own frontmatter — `model:`, `thinking:`, `max_turns:` all apply, since neither path passes them and the agent's config wins. Mentioning something as the very first thing in a session works: there is simply no history to carry, and the clone still runs on your model and system prompt. If it cannot deliver at all — a model can always answer in prose instead of calling the tool — the agent is started directly with your text and the toast says so, rather than leaving you with nothing running.
+Either way the started agent honours its own frontmatter — `model:`, `thinking:`, `max_turns:` all apply, since neither path passes them and the agent's config wins. Mentioning something as the very first thing in a session works: there is simply no history to carry, and the clone still runs on your model and system prompt. If the clone never calls `Agent` or the call fails before acceptance, the agent starts directly with your text and the toast says so. Once work is accepted, later errors never trigger a second start. Mention starts always use background delivery, even for a profile with `run_in_background: false`.
 
 `model` is also the only mode that works outside the TUI: `pi -p '@general-purpose find the auth entry points'` clones, spawns, and reports through the normal completion path, where a direct start would have detached the agent and printed nothing. Messaging and resuming stay TUI-only for that reason, in both modes.
 
@@ -385,6 +385,7 @@ A few rules the examples don't make obvious:
 - When tools share a name, only the implementation Pi selected counts. With an `ext:` allowlist, naming a different provider or the shadowed built-in does not authorize that implementation. Pi does not fall back to the losing registration.
 - Extension names match case-insensitively (`[builtin:MCP]` = `[builtin:mcp]`); tool names in `ext:foo/bar` stay case-sensitive.
 - Pi's native extensions are named `builtin:mcp`, `builtin:codemode`, and `builtin:tool-search` in `extensions:`, `exclude_extensions:`, and `ext:` selectors. Bare names such as `mcp` match third-party extensions only, not native ones. **Migration:** replace native-extension references such as `extensions: [mcp]` with `extensions: [builtin:mcp]` and `ext:mcp` with `ext:builtin:mcp`; likewise for codemode and tool-search. Tool names remain `codemode` and `tool_search`. Pi's built-in disabling and replacement settings still apply.
+- Child sessions share the parent's model runtime to inherit registered providers and credentials. A loaded extension's provider changes can affect the parent and outlive the child. Load only trusted extensions.
 - Child Pi settings and resource discovery inherit the parent's project-trust decision. Denied trust skips project settings and automatically discovered project extensions/skills; user-level resources remain available. This does not add trust filtering to custom agent discovery or named skill preloading, and explicit filesystem extension paths remain explicit loads, as in Pi's SDK. Project trust is not a sandbox.
 - Parent CLI `--no-extensions` / `-ne` suppress discovered/configured extensions and default native extensions in children. Explicit filesystem paths in an agent's `extensions:` still load and remain tool-scoped; names, `*`, and `ext:` selectors cannot restore disabled discovery. `--no-mcp` disables only native MCP, not third-party replacements. Parent `-e` sources are not newly forwarded. Flags used as option values or after `--` are not treated as disable switches.
 - Pi resolves replacement conflicts before per-agent filtering. Excluding a third-party replacement in an agent definition does not restore the native built-in it replaced. To use the native built-in, disable the conflicting replacement in Pi settings; this affects other sessions using those settings too.
@@ -827,7 +828,7 @@ src/
   agent-runner.ts     # Session creation, execution, graceful max_turns, steer/resume
   agent-manager.ts    # Agent lifecycle, concurrency queue, completion notifications
   nested-tools.ts     # Delegation tools handed to subagents (nested spawn/collect/steer)
-  child-session.ts    # Bounded extension shutdown and child session disposal
+  child-session.ts    # Parent runtime access and bounded child session shutdown
   child-context.ts    # AsyncLocalStorage flag marking work done for a child session
   abortable.ts        # Race a wait against Esc without cancelling the background child
   group-join.ts       # Group join manager: batched completion notifications with timeout

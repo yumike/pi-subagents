@@ -23,6 +23,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 - **Resume waits for exclusive session access.** A retry while the stopped turn is still settling is rejected. `waitForAll()` tracks the current turn even on foreground resume instead of repeatedly awaiting a finished one.
+- **Mentions fall back to a direct start if the clone's Agent call is refused.** Accepted work is never retried after a later error. Mentioned agents deliver results in the background even when their profile defaults to foreground.
 - **Extension tool permissions follow the active provider.** A same-named tool from another extension or a shadowed built-in can no longer bypass an `ext:` allowlist. Calls are checked again after late registrations.
 - **Unknown tool names no longer broaden isolated profiles.** Pi selectors such as `b*` or `+read` could enable unrequested tools, even a denied shell. Invalid names now warn and grant nothing.
 - **Nested agents use the profile approved at dispatch.** A stale or same-named profile in the shared registry can no longer replace the child's tools, extensions or prompt.
