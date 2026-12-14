@@ -128,6 +128,9 @@ typecheck excludes tests, so check changed test files separately.
 - [x] Reject profile substitution at top-level spawn. The registry/RPC boundary
   strips nestedProfile and the runner only uses it for nested work.
 
+- [x] A throwing completion callback cannot prevent queue drain. Verified
+  cancellation during bind with a second background agent waiting for the slot.
+
 ## Boundaries
 
 Keep the cancellable completion outbox, consumption handshake, RPC v2, scheduled

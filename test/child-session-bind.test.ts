@@ -111,6 +111,35 @@ describe("child teardown before handoff", () => {
     expectUnpublishedAndClosed();
   });
 
+  it("drains the queue after cancellation during bind even if completion reporting throws", async () => {
+    const { session } = child();
+    const entered = Promise.withResolvers<void>();
+    const binding = Promise.withResolvers<void>();
+    session.bindExtensions.mockImplementationOnce(() => {
+      entered.resolve();
+      return binding.promise;
+    });
+    const manager = new AgentManager(record => {
+      if (record.status === "stopped") throw new Error("Cannot persist completion");
+    }, 1);
+    const spawn = () => manager.spawn({} as PiSDK.ExtensionAPI, ctx, "general-purpose", "test", {
+      description: "bind", isolated: true, isBackground: true,
+    });
+    const first = spawn();
+    await entered.promise;
+    const secondSession = child().session;
+    const second = spawn();
+    expect(manager.getRecord(second)?.status).toBe("queued");
+    manager.abort(first);
+    binding.resolve();
+
+    await expect(manager.getRecord(first)?.promise).resolves.toBe("");
+    expect(manager.getRecord(second)?.status).not.toBe("queued");
+    await manager.getRecord(second)?.promise;
+    expect(secondSession.prompt).toHaveBeenCalledOnce();
+    await manager.dispose();
+  });
+
   it.each(["creation", "binding"])("closes the child when shutdown interrupts %s", async (phase) => {
     const { session, run, expectUnpublishedAndClosed } = child();
     const controller = new AbortController();

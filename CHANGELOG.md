@@ -24,6 +24,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 - **Top-level RPC and registry spawns ignore `nestedProfile`.** Callers cannot replace the registered agent's tool and isolation policy through this internal field.
+- **Queue progress survives completion-reporting failures.** Cancelling an agent during startup no longer strands queued work if its completion callback throws.
 - **Resume waits for exclusive session access.** A retry while the stopped turn is still settling is rejected. `waitForAll()` tracks the current turn even on foreground resume instead of repeatedly awaiting a finished one.
 - **Agent toggles no longer duplicate an explicit `enabled: true`.** The editor preserves inline comments, BOM and CRLF, and leaves unsupported YAML untouched.
 - **Generated profiles quote wildcard lists.** Eject also retains `ext:` restrictions and an explicit unlimited turn budget (`max_turns: 0`).
