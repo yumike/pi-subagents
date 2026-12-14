@@ -422,7 +422,7 @@ Launch a sub-agent. Choose `model` for the delegated task's complexity, required
 | `thinking` | string | no | Thinking level: off, minimal, low, medium, high, xhigh, max (availability depends on pi version and model) |
 | `max_turns` | number | no | Max agentic turns per run, including each resume; `0` means unlimited. Agent frontmatter takes precedence; omitted values inherit the configured or stored budget |
 | `run_in_background` | boolean | no | Defaults to `true`; `false` blocks and returns the result inline |
-| `resume` | string | no | Agent ID to resume a previous session with a fresh turn budget; uses the existing agent's type, ignoring `subagent_type` |
+| `resume` | string | no | Agent ID to resume a previous session with a fresh turn budget; uses the existing agent's type, ignoring `subagent_type`. After a stop, retry once the previous turn has finished unwinding. |
 | `isolated` | boolean | no | No extension/MCP tools |
 | `inherit_context` | boolean | no | Fork parent conversation into agent |
 

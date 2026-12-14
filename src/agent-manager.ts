@@ -748,6 +748,7 @@ export class AgentManager {
    *   the release disagree with the acquire.
    */
   private settleRun(record: AgentRecord, guardCallback: boolean, pool: Pool | undefined): void {
+    record.stopping = false;
     if (!record.isBackground) record.resultConsumed = true;
     if (pool === "background") this.runningBackground--;
     else if (pool === "foreground") this.runningForeground--;
@@ -884,24 +885,18 @@ export class AgentManager {
   ): Promise<AgentRecord | undefined> {
     const record = this.agents.get(id);
     if (!record?.session) return undefined;
-    // Replacing a live run's controller would leave that run unreachable by stop.
-    if (record.status === "running" || record.status === "queued") return undefined;
+    // Stop is visible immediately, but the old runner still owns the session until settlement.
+    if (record.status === "running" || record.status === "queued" || record.stopping) return undefined;
 
-    // Background resume: settle asynchronously and notify on completion exactly
-    // like a background spawn, returning immediately with the record still
-    // "running" — or "queued" when at the concurrency limit. Previously
-    // run_in_background was ignored on resume (the Agent tool's resume branch
-    // returned before its background branch, and resume() only ever awaited
-    // inline), so a resumed agent always blocked the caller until it finished.
+    record.promise = undefined;
+    record.result = undefined;
+    record.error = undefined;
+    record.completedAt = undefined;
+    const start = () => this.startResume(id, record, prompt, signal, options ?? {});
     if (options?.isBackground) {
       record.isBackground = true;
       record.resultConsumed = false;
-      record.result = undefined;
-      record.error = undefined;
-      record.completedAt = undefined;
       record.status = "queued";
-
-      const start = () => this.startResume(id, record, prompt, signal, options);
       if (occupiesPoolSlot(record) && !this.poolHasRoom("background")) {
         // At the concurrency limit — queue it, drains when a slot frees. A
         // detached resume has no inline caller, hence nothing to release.
@@ -917,44 +912,8 @@ export class AgentManager {
       return record;
     }
 
-    // Foreground resume: run inline and return the settled record.
-    record.status = "running";
-    record.startedAt = Date.now();
-    record.completedAt = undefined;
-    record.result = undefined;
-    record.error = undefined;
-    const abortController = new AbortController();
-    record.abortController = abortController;
-    this.armParentAbort(record, signal);
-
-    try {
-      this.settleOutcome(record, await resumeAgent(record.session, prompt, {
-        type: record.type,
-        maxTurns: options?.maxTurns ?? record.invocation?.maxTurns,
-        onTurnEnd: options?.onTurnEnd,
-        onToolActivity: (activity) => {
-          if (activity.type === "end") record.toolUses++;
-          options?.onToolActivity?.(activity);
-        },
-        onAssistantUsage: (delta, source) => {
-          addUsage(record.lifetimeUsage, delta);
-          this.onUsage?.(record, delta, source);
-          options?.onAssistantUsage?.(delta);
-        },
-        onCompaction: (info) => {
-          record.compactionCount++;
-          this.onCompact?.(record, info);
-          options?.onCompaction?.(info);
-        },
-        signal: abortController.signal,
-      }));
-    } catch (err) {
-      this.failResume(record, err);
-    } finally {
-      this.detachParentAbort(record);
-      this.abortOwnedChildren(id);
-    }
-
+    start();
+    await record.promise;
     return record;
   }
 
@@ -985,13 +944,7 @@ export class AgentManager {
     record.completedAt ??= Date.now();
   }
 
-  /**
-   * Start a background resume run: detached, settling and notifying like
-   * startAgent's background path. Invoked immediately, or from drainQueue when
-   * a concurrency slot frees. The session already exists (resume reuses it), so
-   * there is no onSessionCreated to hang per-run wiring off — callers use
-   * `options.onStarted`, which fires on both the immediate and the drained path.
-   */
+  /** Both modes publish the live turn to waitForAll; only detached turns use the queue. */
   private startResume(
     id: string,
     record: AgentRecord,
@@ -1003,30 +956,32 @@ export class AgentManager {
 
     record.status = "running";
     record.startedAt = Date.now();
-    if (occupiesPoolSlot(record)) this.runningBackground++;
-    this.onStart?.(record);
+    const background = options.isBackground;
+    const holdsSlot = background && occupiesPoolSlot(record);
+    if (holdsSlot) this.runningBackground++;
 
     // Fresh abort controller so /agents stop and steering target THIS run rather
     // than the previous one's settled controller.
     const abortController = new AbortController();
     record.abortController = abortController;
-    // The Agent tool omits its signal for detached resumes, which must survive parent Esc.
     this.armParentAbort(record, parentSignal);
-
-    // Per-run side effects (output streaming) — see ResumeOptions.onStarted.
-    // After the record is in its running shape, before the run is kicked off.
-    try { options.onStarted?.(); } catch { /* ignore caller wiring errors */ }
+    if (background) {
+      this.onStart?.(record);
+      try { options.onStarted?.(); } catch { /* ignore caller wiring errors */ }
+    }
 
     const settle = () => {
       this.detachParentAbort(record);
       // Final flush of streaming output file
-      if (record.outputCleanup) {
+      if (background && record.outputCleanup) {
         try { record.outputCleanup(); } catch { /* ignore */ }
         record.outputCleanup = undefined;
       }
       // Children spawned during the resumed turn must not outlive it.
       this.abortOwnedChildren(id);
-      if (occupiesPoolSlot(record)) this.runningBackground--;
+      record.stopping = false;
+      if (!background) return;
+      if (holdsSlot) this.runningBackground--;
       try { this.onComplete?.(record); } catch { /* ignore completion side-effect errors */ }
       this.drainQueue();
     };
@@ -1177,6 +1132,7 @@ export class AgentManager {
     }
 
     if (record.status !== "running") return false;
+    record.stopping = true;
     this.detachParentAbort(record);
     record.abortController?.abort();
     record.status = "stopped";
@@ -1277,13 +1233,7 @@ export class AgentManager {
     this.dequeue(() => true);
     // Abort running agents
     for (const record of this.agents.values()) {
-      if (record.status === "running") {
-        this.detachParentAbort(record);
-        record.abortController?.abort();
-        record.status = "stopped";
-        record.completedAt = Date.now();
-        count++;
-      }
+      if (record.status === "running" && this.abort(record.id)) count++;
     }
     return count;
   }
@@ -1296,8 +1246,7 @@ export class AgentManager {
       this.drainQueue();
       const pending: Promise<unknown>[] = [];
       for (const record of this.agents.values()) {
-        if (record.status !== "running" && record.status !== "queued") continue;
-        if (record.promise) pending.push(record.promise);
+        if ((record.status === "running" || record.stopping) && record.promise) pending.push(record.promise);
       }
       if (pending.length === 0) break;
       await Promise.allSettled(pending);

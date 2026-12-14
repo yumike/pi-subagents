@@ -153,6 +153,8 @@ export interface AgentRecord {
   completedAt?: number;
   session?: AgentSession;
   abortController?: AbortController;
+  /** A stopped runner still owns the session until its promise settles. */
+  stopping?: boolean;
   /** Removes the current caller's abort listener before the record is reused. */
   detachParentAbort?: () => void;
   promise?: Promise<string>;

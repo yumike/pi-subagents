@@ -22,6 +22,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Git worktree creation, automatic commits, and cleanup.** Legacy worktree requests are rejected, not silently redirected. Remove `isolation`, `worktreeIsolation`, and worktree cleanup hooks; manage separate checkouts yourself and start Pi there or use the existing programmatic `cwd` option. `isolated` is unchanged.
 
 ### Fixed
+- **Resume waits for exclusive session access.** A retry while the stopped turn is still settling is rejected. `waitForAll()` tracks the current turn even on foreground resume instead of repeatedly awaiting a finished one.
 - **CI compatibility with current Pi.** The conversation viewer accepts read-only rendered lines.
 - **Consumed background-agent results no longer queue redundant parent turns while the parent is busy.** Individual and grouped completions keep their 200 ms hold, then remain cancellable until a normal settlement boundary rechecks consumption and run identity. Unread results still wake the parent; Escape and exhausted provider errors retain already-held notifications for the next activity instead of immediately restarting it. Notification content is unchanged.
 

@@ -64,7 +64,84 @@ function start(record: AgentRecord, isBackground: boolean, signal?: AbortSignal,
   };
 }
 
+async function expectStillWaiting(current: AgentRecord["promise"], finished: () => void) {
+  expect(current).toBeDefined();
+  const settled = vi.fn();
+  void current!.then(settled);
+  for (let i = 0; i < 8; i++) await Promise.resolve();
+  expect(settled).not.toHaveBeenCalled();
+  expect(finished).not.toHaveBeenCalled();
+}
+
 describe.each([false, true])("resume (background=%s)", (isBackground) => {
+  it("publishes the current turn's promise and keeps waitForAll pending until it settles", async () => {
+    const record = await seed();
+    const previous = record.promise;
+    const run = start(record, isBackground);
+    const current = record.promise;
+    // Never hand waitForAll the already-settled spawn promise: it would spin on microtasks.
+    expect(current).not.toBe(previous);
+    const finished = vi.fn();
+    const waiting = manager.waitForAll().then(finished);
+    try {
+      await expectStillWaiting(current, finished);
+    } finally {
+      run.resolve(partial);
+      await run.done;
+    }
+    await waiting;
+    expect(finished).toHaveBeenCalledOnce();
+    expect(await current).toBe(partial.text);
+  });
+
+  it.each(["spawn", "resume"] as const)("refuses reuse of a stopped %s until its runner settles", async (source) => {
+    const parent = new AbortController();
+    const initial = deferred<RunResult>();
+    let record: AgentRecord;
+    if (source === "spawn") {
+      vi.mocked(runAgent).mockReturnValueOnce(initial.promise);
+      const id = manager.spawn(pi, ctx, "resume-specialist", "initial", {
+        description: "resumable", signal: parent.signal,
+      });
+      record = manager.getRecord(id)!;
+      vi.mocked(runAgent).mock.calls[0][3].onSessionCreated?.(session);
+    } else {
+      record = await seed();
+    }
+    const active = source === "resume" ? start(record, isBackground, parent.signal) : undefined;
+    const previous = record.promise;
+    const controller = record.abortController;
+    expect(manager.abort(record.id)).toBe(true);
+    expect(controller!.signal.aborted).toBe(true);
+    expect(getEventListeners(parent.signal, "abort")).toHaveLength(0);
+
+    const premature = new AbortController();
+    vi.mocked(resumeAgent).mockResolvedValue(partial);
+    try {
+      expect(await manager.resume(record.id, "too early", premature.signal, { isBackground })).toBeUndefined();
+      expect(resumeAgent).toHaveBeenCalledTimes(active ? 1 : 0);
+      expect(getEventListeners(premature.signal, "abort")).toHaveLength(0);
+      expect(record.abortController).toBe(controller);
+      expect(record.promise).toBe(previous);
+      expect(record.status).toBe("stopped");
+    } finally {
+      if (active) active.resolve(partial);
+      else initial.resolve(spawned);
+      await (active?.done ?? previous);
+    }
+
+    const retry = start(record, isBackground);
+    expect(resumeAgent).toHaveBeenCalledTimes(active ? 2 : 1);
+    parent.abort();
+    premature.abort();
+    expect(retry.runnerOptions.signal!.aborted).toBe(false);
+    expect(record.status).toBe("running");
+    retry.resolve(partial);
+    await retry.done;
+    expect(await retry.pending).toBe(record);
+    expect(record.status).toBe("completed");
+  });
+
   it.each(["running", "queued"] as const)("refuses a %s record without replacing its controller", async (status) => {
     const record = await seed();
     record.status = status;
@@ -254,6 +331,33 @@ describe.each([false, true])("resume (background=%s)", (isBackground) => {
 });
 
 describe("background resume queue and parent-listener ownership", () => {
+  it("drops the previous promise while queued and waits for the drained resume", async () => {
+    const first = await seed();
+    const second = await seed();
+    const previous = second.promise;
+    const blocker = start(first, true);
+    const next = deferred<ResumeResult>();
+    vi.mocked(resumeAgent).mockReturnValueOnce(next.promise);
+    await manager.resume(second.id, "next", undefined, { isBackground: true });
+    expect(second.status).toBe("queued");
+    expect.soft(second.promise).not.toBe(previous);
+    const finished = vi.fn();
+    const waiting = manager.waitForAll().then(finished);
+    blocker.resolve(partial);
+    await blocker.done;
+    const current = second.promise;
+    try {
+      expect(second.status).toBe("running");
+      expect(current).not.toBe(previous);
+      await expectStillWaiting(current, finished);
+    } finally {
+      next.resolve(partial);
+    }
+    await waiting;
+    expect(second.status).toBe("completed");
+    expect(await current).toBe(partial.text);
+  });
+
   it.each(["resolve", "reject", "stop"] as const)("holds exactly one slot until %s settles, then drains and notifies once", async (settlement) => {
     const first = await seed();
     const second = await seed();

@@ -80,9 +80,9 @@ tests over refactoring. Split unrelated fixes.
   tools need not be active declarations. Retain ownership and depth checks.
   Compare effective defaultActive via getToolDefinition before replacing scans.
   Do not silently add powershell to the seven documented defaults.
-- [ ] In `src/agent-manager.ts`, test stop followed by immediate resume and
-  waitForAll during foreground resume. Bound the test outside the worker if a
-  stale promise starves timers. Track the current run until it actually settles.
+- [x] Reproduced immediate reuse after stop and stale foreground/queued promises.
+  Both resume modes now publish the current turn; waitForAll includes stopping
+  turns. Regression tests check promise identity before entering the barrier.
 - [ ] Test failed/pending bind during shutdown in `test/child-session-shutdown.test.ts`.
   Ensure one owner, one shutdown and one dispose. Keep explicit shutdown: bare
   dispose does not deliver it. Only then factor common spawn/resume callbacks.

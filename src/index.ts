@@ -862,6 +862,11 @@ export default function (pi: ExtensionAPI) {
       const record = resolved.record;
       const target = `@${record.alias ?? record.handle ?? mention.handle}`;
 
+      if (record.stopping) {
+        ctx.ui.notify(`Could not resume ${target} — it is still stopping.`, "warning");
+        return { action: "handled" };
+      }
+
       if (record.status === "running" || record.status === "queued") {
         // Steering interrupts after the current tool call, exactly like the
         // steer_subagent tool. Un-consume the result so the agent's reply to
@@ -1712,6 +1717,7 @@ ${buildCompactTypeListText()}`;
         }
 
         const resumeMaxTurns = resumeTurnLimit(existing, params.max_turns);
+        if (existing.stopping) return textResult(`Agent "${params.resume}" is still stopping. Retry after it finishes.`);
         if (existing.status === "running" || existing.status === "queued") {
           return textResult(
             `Agent "${params.resume}" is still ${existing.status} — it can only be resumed once its current run finishes.\n` +
