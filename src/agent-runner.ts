@@ -655,7 +655,15 @@ export async function runAgent(
     }
   }
 
-  let toolNames = getToolNamesForType(type, agentConfig);
+  // Pi interprets globs and +/- modifiers in session tools. Profiles grant literal names only.
+  let toolNames = getToolNamesForType(type, agentConfig).filter(name => {
+    if (BUILTIN_TOOL_NAMES.includes(name)) return true;
+    options.onToolActivity?.({
+      type: "end",
+      toolName: `tools-error:tool "${name}" requested by agent "${type}" is not a known built-in`,
+    });
+    return false;
+  });
 
   // Persistent memory: detect write capability and branch accordingly.
   // Account for disallowedTools — a tool in the base set but on the denylist is not truly available.
@@ -823,22 +831,6 @@ export async function runAgent(
       type: "end",
       toolName: `extension-error:native MCP is unavailable for agent "${type}" with a separate config directory; target mcp.json was not loaded`,
     });
-  }
-
-  // Plain entries in `tools:` are expected to be built-in names (extension tools
-  // go through `ext:`), so an unknown name there is unambiguously a typo. Previously
-  // this produced a silently broken agent (#75) — pi-mono accepted the bogus name
-  // into the allowlist, then dropped it at registration with no signal back.
-  if (agentConfig?.builtinToolNames?.length) {
-    const knownBuiltins = new Set(BUILTIN_TOOL_NAMES);
-    for (const name of agentConfig.builtinToolNames) {
-      if (!knownBuiltins.has(name)) {
-        options.onToolActivity?.({
-          type: "end",
-          toolName: `tools-error:tool "${name}" requested by agent "${type}" is not a known built-in`,
-        });
-      }
-    }
   }
 
   // A subagent spawns mid-task, so a bad `extensions:`/`ext:` entry warns rather

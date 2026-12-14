@@ -23,6 +23,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 - **Resume waits for exclusive session access.** A retry while the stopped turn is still settling is rejected. `waitForAll()` tracks the current turn even on foreground resume instead of repeatedly awaiting a finished one.
+- **Unknown tool names no longer broaden isolated profiles.** Pi selectors such as `b*` or `+read` could enable unrequested tools, even a denied shell. Invalid names now warn and grant nothing.
 - **Nested agents use the profile approved at dispatch.** A stale or same-named profile in the shared registry can no longer replace the child's tools, extensions or prompt.
 - **Interrupted child startup now releases extension resources.** If setup fails or is cancelled before handoff, the runner sends `session_shutdown` before disposal and never starts the prompt. Quit waits up to three seconds for cleanup.
 - **CI compatibility with current Pi.** The conversation viewer accepts read-only rendered lines.
