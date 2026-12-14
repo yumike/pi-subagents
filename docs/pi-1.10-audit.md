@@ -22,9 +22,13 @@ Do not turn static findings below into policy changes without a reproducer.
 
 ### 1. Remove obsolete SDK test paths
 
-- [ ] Use public ModelRegistry and ModelRuntime exports in
+- [x] Use public ModelRegistry and ModelRuntime exports in
   `test/e2e/isolated-provider.e2e.test.ts`. Preserve the real facade identity
   assertion: the registry's runtime field itself is still private.
+  The focused test passed, and changing the field lookup to renamedRuntime failed
+  as expected. After restoration the full check passed (1,790 passed, 4 skipped).
+  One earlier full run missed overlap in the 120 ms foreground concurrency control;
+  both cases passed separately and on rerun. No timing changes were made.
 - [ ] Audit `test/helpers/faux-model-backend.ts` and callers separately. Remove
   ignored modelRegistry options only where the SDK takes modelRuntime. Exercise
   a child with a parent-registered provider, not just a mock.
