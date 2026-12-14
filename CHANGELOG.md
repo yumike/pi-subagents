@@ -23,6 +23,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 - **Resume waits for exclusive session access.** A retry while the stopped turn is still settling is rejected. `waitForAll()` tracks the current turn even on foreground resume instead of repeatedly awaiting a finished one.
+- **Agent toggles no longer duplicate an explicit `enabled: true`.** The editor preserves inline comments, BOM and CRLF, and leaves unsupported YAML untouched.
+- **Generated profiles quote wildcard lists.** Eject also retains `ext:` restrictions and an explicit unlimited turn budget (`max_turns: 0`).
 - **Startup reads global settings once.** A malformed file now produces one warning, and disabling default agents no longer scans custom profiles twice.
 - **Model scope follows current provider availability.** Switching registries or signing in or out no longer reuses matches from an earlier check. Invalid non-string settings entries are ignored.
 - **Mentions fall back to a direct start if the clone's Agent call is refused.** Accepted work is never retried after a later error. Mentioned agents deliver results in the background even when their profile defaults to foreground.

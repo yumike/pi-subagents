@@ -108,9 +108,9 @@ source typecheck does not cover test files. See iteration 1.
 - [x] One global subagents.json snapshot before discovery. Real activation tests
   cover strict startup, disabled defaults, settings_loaded and one warning on
   malformed input. Removed the setter adapter and duplicate profile projection.
-- [ ] Use Pi parseFrontmatter directly after BOM/CRLF tests. Preserve BOM on writes.
-  Add round-trip cases in `test/agent-file-toggle.test.ts` for disabling an
-  explicitly enabled file and saving a wildcard tool list as a YAML string.
+- [x] Use Pi parseFrontmatter directly. Real-file and toggle tests cover BOM,
+  CRLF, explicit enabled flags, comments, unsafe YAML and quoted wildcards.
+  Eject round trips retain ext: restrictions and max_turns: 0.
 - [ ] before_agent_start.systemPromptOptions is required. Remove obsolete presence
   checks after testing real events. Keep effective prompt projection, section
   order, hidden-tool checks and fallback on mismatched reload history. Base

@@ -380,6 +380,7 @@ isolated: true                    # hermetic: built-ins only, no extensions/skil
 A few rules the examples don't make obvious:
 
 - Tool restrictions apply to both direct calls and nested calls through codemode or `ctx.executeTool()`.
+- Quote wildcard lists in hand-written YAML (for example, `tools: "*, ext:search"`). Manual creation and Eject quote these lists automatically.
 - `extensions:` is the sole loading authority. `ext:foo` in `tools:` narrows what surfaces; it can't load `foo` on its own. Mismatches fire `extension-error:…` warnings.
 - Any `ext:` entry flips extension tools to an explicit allowlist — unnamed extensions still load (handlers fire) but expose no tools. So `tools: "*, ext:builtin:mcp/mcp__server__search"` exposes only `mcp__server__search` from native MCP, nothing from any other extension.
 - When tools share a name, only the implementation Pi selected counts. With an `ext:` allowlist, naming a different provider or the shadowed built-in does not authorize that implementation. Pi does not fall back to the losing registration.
@@ -474,7 +475,7 @@ Create new agent                            ← manual wizard or AI-generated
   - **Custom agents**: Edit, Disable, Delete
   - **Disabled agents**: Enable, Edit, Delete
 - **Eject** — writes the embedded default config as a `.md` file to project or personal location, so you can customize it
-- **Disable/Enable** — toggle agent availability. Disabled agents stay visible in the list (marked `✕`) and can be re-enabled
+- **Disable/Enable** — toggle agent availability. Disabled agents stay visible in the list (marked `✕`) and can be re-enabled. An explicit `enabled: true` is replaced rather than duplicated. The editor preserves comments, UTF-8 BOM and line endings, and asks for a manual edit if it cannot safely change the YAML.
 - **Create new agent** — choose project/personal location, then manual wizard (step-by-step prompts for name, tools, model, thinking, system prompt) or AI-generated (describe what the agent should do and a sub-agent writes the `.md` file). Any name is allowed, including default agent names (overrides them)
 
 ## Graceful Max Turns
