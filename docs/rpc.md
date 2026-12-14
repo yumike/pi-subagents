@@ -35,6 +35,7 @@ For the channel list, the reply envelope, the per-channel snippets and the event
 | `parentAgentId` | Ownership. A forged parent hides your agent under someone else's nested tools |
 | `depth`, `maxSubagentDepth` | The nesting cap is inherited, not declared |
 | `configCwd` | Config-discovery root; only nested launches may set it |
+| `nestedProfile` | Only the owning parent's nested tools can supply a resolved profile. Top-level spawns use the registered type. |
 | `rootSessionId` | Names a transcript directory, so a forged value is a path-traversal primitive |
 | `resumeSessionFile` | Worse: it names a file to **open and replay** as a conversation. Dispatcher only, and only from a path this extension itself recorded |
 | `reclaim` | Bypasses handle allocation, so a forged value would duplicate a live agent's name and make `@handle` ambiguous |

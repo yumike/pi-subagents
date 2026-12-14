@@ -619,8 +619,9 @@ export async function runAgent(
   options: RunOptions,
 ): Promise<RunResult> {
   const cliArgs = parseArgs(process.argv.slice(2));
-  const config = options.nestedProfile ?? getConfig(type);
-  const agentConfig = options.nestedProfile ?? getAgentConfig(type);
+  const nestedProfile = options.nested ? options.nestedProfile : undefined;
+  const config = nestedProfile ?? getConfig(type);
+  const agentConfig = nestedProfile ?? getAgentConfig(type);
   const isolated = options.nested ? options.isolated : agentConfig?.isolated ?? options.isolated;
 
   const effectiveCwd = options.cwd ?? ctx.cwd;

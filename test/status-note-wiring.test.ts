@@ -162,12 +162,15 @@ describe("status note reaches the parent through the real handlers", () => {
       depth: 99,
       maxSubagentDepth: 99,
       configCwd: "/untrusted/config",
+      nestedProfile: { builtinToolNames: ["write"], isolated: false },
     });
     await new Promise(resolve => setTimeout(resolve, 0));
     expect(registry.getRecord(topId)).toEqual(expect.objectContaining({
       parentAgentId: undefined,
       depth: 1,
     }));
+
+    expect(vi.mocked(runAgent).mock.calls[0][3].nestedProfile).toBeUndefined();
 
     // Internal scoped tools receive the raw owning manager through nestedRuntime.
     const rawManager = vi.mocked(runAgent).mock.calls[0][3].nestedRuntime.manager;

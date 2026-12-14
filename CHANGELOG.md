@@ -23,6 +23,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Git worktree creation, automatic commits, and cleanup.** Legacy worktree requests are rejected, not silently redirected. Remove `isolation`, `worktreeIsolation`, and worktree cleanup hooks; manage separate checkouts yourself and start Pi there or use the existing programmatic `cwd` option. `isolated` is unchanged.
 
 ### Fixed
+- **Top-level RPC and registry spawns ignore `nestedProfile`.** Callers cannot replace the registered agent's tool and isolation policy through this internal field.
 - **Resume waits for exclusive session access.** A retry while the stopped turn is still settling is rejected. `waitForAll()` tracks the current turn even on foreground resume instead of repeatedly awaiting a finished one.
 - **Agent toggles no longer duplicate an explicit `enabled: true`.** The editor preserves inline comments, BOM and CRLF, and leaves unsupported YAML untouched.
 - **Generated profiles quote wildcard lists.** Eject also retains `ext:` restrictions and an explicit unlimited turn budget (`max_turns: 0`).
