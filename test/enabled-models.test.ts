@@ -80,6 +80,11 @@ describe("readEnabledModels", () => {
     expect(readEnabledModels(projectDir)).toEqual(["anthropic/claude-haiku-4-5"]);
   });
 
+  it("ignores malformed entries without discarding valid model restrictions", () => {
+    writeProject({ enabledModels: [null, 42, "google/gemma-4-31b-it"] });
+    expect(readEnabledModels(projectDir)).toEqual(["google/gemma-4-31b-it"]);
+  });
+
   it("falls back to global when project file has no enabledModels field", () => {
     writeFileSync(globalFile(), JSON.stringify({
       enabledModels: ["anthropic/claude-sonnet-4-6"],
@@ -150,10 +155,10 @@ describe("resolveEnabledModels", () => {
 
     it("resolves model id with colon (part of id, not split)", () => {
       const result = resolveEnabledModels(
-        ["anthropic/claude-opus-4-6"],
-        makeRegistry(),
+        ["local/opus:latest", "anthropic/claude-opus-4-6:high", "anthropic/*"],
+        makeRegistry([...MODELS, { provider: "local", id: "opus:latest", name: "Opus" }]),
       );
-      expect(result).toEqual(new Set(["anthropic/claude-opus-4-6"]));
+      expect(result).toEqual(new Set(["local/opus:latest"]));
     });
 
     it("is case-insensitive", () => {
@@ -191,6 +196,23 @@ describe("resolveEnabledModels", () => {
   });
 
   describe("getAvailable filtering", () => {
+    it("does not reuse matches from another registry for identical settings", () => {
+      const patterns = ["google/gemma-4-31b-it"];
+      expect(resolveEnabledModels(patterns, makeRegistry())).toEqual(new Set(patterns));
+      expect(resolveEnabledModels(patterns, makeRegistry([]))).toBeUndefined();
+    });
+
+    it("tracks auth changes on the same registry without a settings change", () => {
+      const patterns = ["anthropic/claude-sonnet-4-6"];
+      const available: typeof MODELS = [];
+      const registry = makeRegistry(MODELS, available);
+      expect(resolveEnabledModels(patterns, registry)).toBeUndefined();
+      available.push(MODELS[4]);
+      expect(resolveEnabledModels(patterns, registry)).toEqual(new Set(patterns));
+      available.pop();
+      expect(resolveEnabledModels(patterns, registry)).toBeUndefined();
+    });
+
     it("resolves only against available models when getAvailable present", () => {
       const available = [MODELS[0], MODELS[3]]; // google + haiku only
       const result = resolveEnabledModels(

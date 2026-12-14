@@ -548,7 +548,7 @@ When on, each subagent spawn's effective model is validated against pi's own `en
 
 **Pattern format:** only exact `provider/modelId` entries are honored (e.g. `anthropic/claude-haiku-4-5-20251001`). Glob patterns (`*sonnet*`), bare model IDs, and `:thinking` suffixes — which pi itself supports — are silently dropped here. pi's `/scoped-models` picker writes exact entries, so the limitation is invisible if you configure scope through the UI. Hand-edited globs produce an empty allowed set (scope check becomes a no-op).
 
-**No-op safety:** if `enabledModels` is missing or empty in pi's settings, scope check skips entirely — no false positives, no spurious errors.
+Each check matches exact `provider/modelId` entries against the current registry's available models, so sign-in and provider changes take effect without editing settings. Non-string entries are ignored. If the list is missing, empty or has no available matches, the scope check is skipped.
 
 ## Persistent Settings
 

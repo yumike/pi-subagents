@@ -94,10 +94,10 @@ source typecheck does not cover test files. See iteration 1.
   options. Verified branch isolation, live instructions, Agent-only exposure
   and main-session attribution. Acknowledge actual admission before UI work;
   failed attempts permit direct fallback without duplicating accepted work.
-- [ ] Test registry/auth changes with unchanged settings in `src/enabled-models.ts`.
-  Avoid stale global cache results. Keep exact-name policy and fuzzy model
-  resolution distinct. Moving to ctx.scopedModels changes CLI, glob, trust and
-  thinking-suffix semantics; decide explicitly and cover nested and RPC paths.
+- [x] Reproduced stale scope after registry and auth changes; removed the global
+  cache. Checked exact provider/id matching, nested and RPC callers. Kept fuzzy
+  model resolution separate and did not adopt ctx.scopedModels: CLI, globs,
+  project trust and thinking suffixes would change policy.
 - [x] Isolated private registry runtime access in src/child-session.ts.
   An offline Pi probe confirmed a child extension's provider override survives
   disposal in the shared runtime. Documented the trust boundary; do not restore
